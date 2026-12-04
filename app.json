@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "Wanderlust",
+    "slug": "wanderlust",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#1B4332"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "vn.ctrlshiftn.wanderlust"
+    },
+    "android": {
+      "package": "vn.ctrlshiftn.wanderlust",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#1B4332"
+      }
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Wanderlust dùng vị trí của bạn để gắn tọa độ GPS vào bài viết du lịch."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Wanderlust cần truy cập thư viện ảnh để bạn chọn ảnh cho nhật ký hành trình.",
+          "cameraPermission": "Wanderlust cần dùng camera để bạn chụp ảnh cho bài viết."
+        }
+      ],
+      "@react-native-community/datetimepicker",
+      "expo-status-bar"
+    ]
+  }
+}
