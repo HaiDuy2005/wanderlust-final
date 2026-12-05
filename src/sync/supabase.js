@@ -48,14 +48,20 @@ async function readJson(res) {
   }
 }
 
-async function authPost(path, body) {
+async function authRequest(path, body, { method = 'POST', accessToken } = {}) {
+  const headers = { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const res = await rawFetch(`${SUPABASE_URL}/auth/v1/${path}`, {
-    method: 'POST',
-    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+    method,
+    headers,
     body: JSON.stringify(body),
   });
   const data = await readJson(res);
-  if (!res.ok) throw new ApiError(parseError(data, res.status), res.status);
+  if (!res.ok) {
+    const code = res.headers.get('x-sb-error-code') || data?.error_code ||
+      (typeof data?.code === 'string' ? data.code : undefined);
+    throw new ApiError(parseError(data, res.status), res.status, code);
+  }
   return data;
 }
 
@@ -90,7 +96,7 @@ export async function loadSession() {
 }
 
 export async function signUp(name, email, password) {
-  const d = await authPost('signup', { email, password, data: { name } });
+  const d = await authRequest('signup', { email, password, data: { name } });
   if (!d?.access_token) {
     throw new ApiError('Tài khoản đã được tạo nhưng đang bắt xác nhận email. Hãy tắt "Confirm email" trong Supabase (xem README) rồi đăng nhập lại.', 0);
   }
@@ -99,7 +105,7 @@ export async function signUp(name, email, password) {
 }
 
 export async function signIn(email, password) {
-  const d = await authPost('token?grant_type=password', { email, password });
+  const d = await authRequest('token?grant_type=password', { email, password });
   await saveSession(toSession(d));
   return session;
 }
@@ -108,13 +114,32 @@ export async function signOut() {
   await saveSession(null);
 }
 
+export async function sendRecoveryCode(email) {
+  try {
+    await authRequest('recover', { email });
+  } catch (error) {
+    if (error.code === 'user_not_found') return;
+    throw error;
+  }
+}
+
+export async function verifyRecoveryCode(email, code) {
+  const data = await authRequest('verify', { email, token: code, type: 'recovery' });
+  if (!data?.access_token) throw new ApiError('Không xác minh được mã. Hãy yêu cầu mã mới.', 0);
+  return data.access_token;
+}
+
+export async function updateRecoveredPassword(accessToken, password) {
+  await authRequest('user', { password }, { method: 'PUT', accessToken });
+}
+
 let refreshing = null;
 function refresh() {
   if (!refreshing) {
     refreshing = (async () => {
       if (!session) throw new ApiError('Phiên đăng nhập đã hết hạn.', 401);
       try {
-        const d = await authPost('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+        const d = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
         await saveSession(toSession(d));
       } catch (e) {
         if (e instanceof ApiError) {

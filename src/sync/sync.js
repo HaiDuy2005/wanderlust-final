@@ -2,9 +2,10 @@
 //  - pushPending: đẩy bài viết / bình luận tạo khi offline lên máy chủ
 //  - pull: tải toàn bộ hồ sơ, bài viết, bình luận, lượt thích về SQLite
 import { getDb } from '../db/database';
-import { updateUser } from '../db/userRepo';
+import { getUserById, updateUser } from '../db/userRepo';
 import { deletePost } from '../db/postRepo';
 import * as api from './supabase';
+import { listFriendships } from './friends';
 
 // Chạy tuần tự để không đẩy trùng một bài hai lần
 let chain = Promise.resolve();
@@ -137,26 +138,73 @@ async function pushPendingInner(myLocalId) {
 
   const comments = await db.getAllAsync(
     `SELECT c.*, p.remote_id AS post_remote FROM comments c JOIN posts p ON p.id = c.post_id
-     WHERE c.remote_id IS NULL AND c.user_id = ? AND p.remote_id IS NOT NULL ORDER BY c.created_at ASC`,
+     WHERE c.remote_id IS NULL AND c.user_id = ? AND p.remote_id IS NOT NULL ORDER BY c.id`,
     [myLocalId]
   );
   for (const c of comments) {
-    const rows = await api.rest('comments', {
-      method: 'POST',
-      prefer: 'return=representation',
-      body: { post_id: c.post_remote, user_id: me.remote_id, content: c.content, created_at: c.created_at },
-    });
-    await db.runAsync('UPDATE comments SET remote_id = ? WHERE id = ?', [rows[0].id, c.id]);
+    const parent = c.reply_to_id == null ? null : await db.getFirstAsync('SELECT remote_id FROM comments WHERE id = ?', [c.reply_to_id]);
+    if (parent && !parent.remote_id) continue;
+
+    let uploadId = c.upload_id;
+    if (!uploadId) {
+      const row = await db.getFirstAsync(`SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-' ||
+        hex(randomblob(2)) || '-' || hex(randomblob(2)) || '-' || hex(randomblob(6))) AS id`);
+      uploadId = row.id;
+      await db.runAsync('UPDATE comments SET upload_id = ? WHERE id = ?', [uploadId, c.id]);
+    }
+    const body = { id: uploadId, post_id: c.post_remote, user_id: me.remote_id, content: c.content, created_at: c.created_at };
+    if (parent?.remote_id) body.reply_to_id = parent.remote_id;
+    try {
+      await api.rest('comments?on_conflict=id', { method: 'POST', prefer: 'resolution=ignore-duplicates', body });
+    } catch (error) {
+      // Giữ trả lời trong hàng chờ nếu máy chủ chưa có cột mới hoặc bình luận gốc vừa bị xóa.
+      if (body.reply_to_id && ['PGRST204', '23503'].includes(error.code)) continue;
+      throw error;
+    }
+    await db.runAsync('UPDATE comments SET remote_id = ?, upload_id = NULL WHERE id = ?', [uploadId, c.id]);
+  }
+
+  const pendingLikes = await db.getAllAsync(
+    `SELECT l.comment_id, l.liked, c.remote_id FROM comment_likes l JOIN comments c ON c.id = l.comment_id
+     WHERE l.user_id = ? AND l.pending = 1 AND c.remote_id IS NOT NULL`,
+    [myLocalId]
+  );
+  for (const like of pendingLikes) {
+    if (like.liked) {
+      await api.rest('comment_likes?on_conflict=comment_id,user_id', {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates',
+        body: { comment_id: like.remote_id, user_id: me.remote_id },
+      });
+    } else {
+      await api.rest(`comment_likes?comment_id=eq.${like.remote_id}&user_id=eq.${me.remote_id}`, { method: 'DELETE' });
+    }
+    // Một lần bấm mới hơn có thể đã đổi trạng thái khi mạng đang xử lý.
+    await db.runAsync('UPDATE comment_likes SET pending = 0 WHERE comment_id = ? AND user_id = ? AND liked = ?', [like.comment_id, myLocalId, like.liked]);
+  }
+}
+
+async function pullPages(path) {
+  const rows = [];
+  const size = 100;
+  for (let offset = 0; ; offset += size) {
+    const page = await api.rest(`${path}&limit=${size}&offset=${offset}`);
+    rows.push(...page);
+    if (page.length < size) return rows;
   }
 }
 
 // ---------- Kéo dữ liệu từ máy chủ về SQLite ----------
-async function pullInner() {
-  const [profiles, posts, comments, likes] = await Promise.all([
+async function pullInner(myLocalId) {
+  const me = await getUserById(myLocalId);
+  const [profiles, posts, comments, likes, friendships, commentLikes] = await Promise.all([
     api.rest('profiles?select=*'),
     api.rest('posts?select=*&order=created_at.desc&limit=300'),
-    api.rest('comments?select=*&order=created_at.asc&limit=3000'),
+    pullPages('comments?select=*&order=created_at.asc,id.asc'),
     api.rest('likes?select=*&limit=10000'),
+    // Giữ danh sách đã lưu nếu máy chủ kết bạn tạm thời không truy cập được.
+    me?.remote_id ? listFriendships(me.remote_id, { acceptedOnly: true }).catch(() => null) : null,
+    pullPages('comment_likes?select=comment_id,user_id&order=comment_id.asc,user_id.asc').catch(() => null),
   ]);
   const db = await getDb();
 
@@ -194,24 +242,54 @@ async function pullInner() {
     const local = await db.getAllAsync('SELECT id, remote_id FROM posts WHERE remote_id IS NOT NULL');
     for (const l of local) if (!postMap[l.remote_id]) await db.runAsync('DELETE FROM posts WHERE id = ?', [l.id]);
 
-    const commentKeep = new Set();
+    const commentMap = new Map();
     for (const c of comments) {
       const pid = postMap[c.post_id];
       const uid = userMap[c.user_id];
       if (!pid || !uid) continue;
-      commentKeep.add(c.id);
-      const ex = await db.getFirstAsync('SELECT id FROM comments WHERE remote_id = ?', [c.id]);
-      if (ex) await db.runAsync('UPDATE comments SET content = ? WHERE id = ?', [c.content, ex.id]);
-      else await db.runAsync('INSERT INTO comments (remote_id, post_id, user_id, content, created_at) VALUES (?,?,?,?,?)', [c.id, pid, uid, c.content, iso(c.created_at)]);
+      const ex = await db.getFirstAsync('SELECT id FROM comments WHERE remote_id = ?1 OR upload_id = ?1', [c.id]);
+      if (ex) {
+        await db.runAsync('UPDATE comments SET content = ?, remote_id = ?, upload_id = NULL WHERE id = ?', [c.content, c.id, ex.id]);
+        commentMap.set(c.id, ex.id);
+      } else {
+        const row = await db.runAsync('INSERT INTO comments (remote_id, post_id, user_id, content, created_at) VALUES (?,?,?,?,?)', [c.id, pid, uid, c.content, iso(c.created_at)]);
+        commentMap.set(c.id, row.lastInsertRowId);
+      }
+    }
+    for (const c of comments) {
+      const localId = commentMap.get(c.id);
+      if (!localId) continue;
+      await db.runAsync('UPDATE comments SET reply_to_id = ? WHERE id = ?', [commentMap.get(c.reply_to_id) ?? null, localId]);
     }
     const lc = await db.getAllAsync('SELECT id, remote_id FROM comments WHERE remote_id IS NOT NULL');
-    for (const l of lc) if (!commentKeep.has(l.remote_id)) await db.runAsync('DELETE FROM comments WHERE id = ?', [l.id]);
+    for (const l of lc) if (!commentMap.has(l.remote_id)) await db.runAsync('DELETE FROM comments WHERE id = ?', [l.id]);
+
+    if (commentLikes) {
+      await db.runAsync('DELETE FROM comment_likes WHERE pending = 0');
+      for (const l of commentLikes) {
+        const commentId = commentMap.get(l.comment_id);
+        const userId = userMap[l.user_id];
+        if (commentId && userId) {
+          await db.runAsync('INSERT OR IGNORE INTO comment_likes (comment_id, user_id) VALUES (?,?)', [commentId, userId]);
+        }
+      }
+    }
 
     await db.runAsync('DELETE FROM likes');
     for (const l of likes) {
       const pid = postMap[l.post_id];
       const uid = userMap[l.user_id];
       if (pid && uid) await db.runAsync('INSERT OR IGNORE INTO likes (user_id, post_id) VALUES (?,?)', [uid, pid]);
+    }
+
+    if (friendships) {
+      await db.runAsync('DELETE FROM feed_friends WHERE viewer_id = ?', [myLocalId]);
+      for (const friendship of friendships) {
+        const friendId = friendship.requester_id === me.remote_id ? friendship.recipient?.id : friendship.requester?.id;
+        if (friendId) {
+          await db.runAsync('INSERT OR IGNORE INTO feed_friends (viewer_id, friend_remote_id) VALUES (?,?)', [myLocalId, friendId]);
+        }
+      }
     }
   });
 }
@@ -227,7 +305,7 @@ export function syncAll(myLocalId) {
       pushErr = e;
     }
     try {
-      await pullInner();
+      await pullInner(myLocalId);
     } catch (e) {
       pullErr = e;
     }

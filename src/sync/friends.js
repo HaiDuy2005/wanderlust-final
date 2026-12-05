@@ -20,9 +20,10 @@ export async function listIncomingFriendRequestIds(userId) {
   }
 }
 
-export async function listFriendships(userId) {
+export async function listFriendships(userId, { acceptedOnly = false } = {}) {
   const id = encodeURIComponent(userId);
-  const path = `friendships?select=${FRIENDSHIP_COLUMNS}&or=(requester_id.eq.${id},recipient_id.eq.${id})&order=created_at.desc,id.desc`;
+  const status = acceptedOnly ? '&status=eq.accepted' : '';
+  const path = `friendships?select=${FRIENDSHIP_COLUMNS}&or=(requester_id.eq.${id},recipient_id.eq.${id})${status}&order=created_at.desc,id.desc`;
   const size = 100;
   const friendships = [];
   for (let offset = 0; ; offset += size) {
@@ -36,8 +37,16 @@ export function searchFriendProfiles(name) {
   return rest('rpc/search_friend_profiles', { method: 'POST', body: { search_name: name } });
 }
 
-export function findFriendProfile(id) {
-  return rest(`profiles?id=eq.${encodeURIComponent(id)}&select=${PROFILE_COLUMNS}`);
+export function findFriendProfile(id, { full = false } = {}) {
+  return rest(`profiles?id=eq.${encodeURIComponent(id)}&select=${full ? '*' : PROFILE_COLUMNS}`);
+}
+
+export async function getFriendship(userId, personId) {
+  const user = encodeURIComponent(userId);
+  const person = encodeURIComponent(personId);
+  const pair = `or=(and(requester_id.eq.${user},recipient_id.eq.${person}),and(requester_id.eq.${person},recipient_id.eq.${user}))`;
+  const rows = await rest(`friendships?${pair}&select=id,requester_id,status&limit=1`);
+  return rows[0] ?? null;
 }
 
 function changedRow(rows) {

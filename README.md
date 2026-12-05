@@ -17,7 +17,7 @@ npx expo start
 Quét mã QR bằng Expo Go (Android) hoặc app Camera (iPhone). Nếu lỗi bundler/cache: `npx expo start -c`.
 Nếu Wi-Fi chặn kết nối: `npx expo start --tunnel`.
 
-Lần đầu mở app: bấm **Đăng ký** để tạo tài khoản (tài khoản lưu trong SQLite trên máy). App có sẵn 6 bài viết mẫu (Hà Giang, Đà Lạt, Hội An, Phú Quốc, Cần Thơ, Đà Nẵng).
+Lần đầu mở app, bấm **Đăng ký** để tạo tài khoản Supabase. Hồ sơ được lưu đệm trong SQLite trên máy. App có sẵn 6 bài viết mẫu (Hà Giang, Đà Lạt, Hội An, Phú Quốc, Cần Thơ, Đà Nẵng).
 
 ## 2. Đối chiếu yêu cầu đề tài
 
@@ -44,7 +44,7 @@ Mọi iPhone đăng nhập cùng hệ thống sẽ thấy chung bài viết, ả
 ### Cài đặt Supabase (làm một lần, ~5 phút)
 
 1. Vào https://supabase.com, đăng ký và bấm **New project** (đặt tên bất kỳ, đặt mật khẩu database, chọn region gần nhất, ví dụ Singapore). Đợi project tạo xong.
-2. Vào **SQL Editor** -> **New query**, mở file `supabase/setup.sql` trong project, dán toàn bộ nội dung vào rồi bấm **Run**. Sau đó chạy `supabase/friends.sql` để tạo bảng và phân quyền kết bạn. Nếu dự án Supabase đã được thiết lập, chỉ cần chạy `friends.sql` để bổ sung tính năng này.
+2. Vào **SQL Editor** → **New query**, dán nội dung `supabase/setup.sql` và bấm **Run**. Sau đó chạy `supabase/friends.sql` để bật kết bạn và `supabase/comment_interactions.sql` để đồng bộ lượt thả tim và trả lời bình luận. Với dự án đang hoạt động, chỉ chạy tệp bổ sung cho tính năng còn thiếu.
 3. Vào **Authentication** -> **Sign In / Providers** -> **Email** -> **tắt "Confirm email"** rồi Save. (Nếu để bật, người dùng phải bấm link trong email mới đăng nhập được.)
 4. Vào **Project Settings** -> **API** (hoặc nút **Connect**). Copy **Project URL** và **anon key** (hoặc **publishable key**).
 5. Mở `src/config.js`, dán vào:
@@ -59,6 +59,19 @@ Khóa anon/publishable là khóa công khai, được bảo vệ bởi các poli
 Nếu dùng Supabase đã thiết lập từ trước khi có tính năng ảnh bìa, chạy `alter table public.profiles add column if not exists cover_url text;` trong **SQL Editor**.
 
 Để kiểm tra kết bạn, dùng hai tài khoản. Từ **Cá nhân → Bạn bè**, tìm tài khoản kia theo tên và gửi lời mời. Đăng nhập tài khoản nhận, kéo xuống để làm mới nếu đang mở màn hình **Bạn bè**, rồi bấm **Chấp nhận** trong **Lời mời đã nhận**. Cả hai tài khoản sẽ thấy nhau trong danh sách sau khi tải lại.
+
+### Khôi phục tài khoản qua email
+
+1. Trong Supabase, mở **Authentication → Email Templates → Reset Password**. Đặt tiêu đề `Mã khôi phục tài khoản Wanderlust` và nội dung sau để ứng dụng có thể xác minh mã trực tiếp trong Expo Go.
+
+   ```html
+   <h2>Khôi phục tài khoản Wanderlust</h2>
+   <p>Mã xác minh của bạn là <strong>{{ .Token }}</strong>.</p>
+   <p>Nhập mã này trong ứng dụng Wanderlust. Nếu bạn không yêu cầu mã, hãy bỏ qua email này.</p>
+   ```
+
+2. Cấu hình **Custom SMTP** cho người dùng ngoài nhóm dự án. Dịch vụ gửi thư mặc định của Supabase chỉ gửi đến địa chỉ thành viên nhóm và có giới hạn gửi. Một số dự án Free cũng cần SMTP riêng để lưu mẫu thư tùy chỉnh. [Tài liệu Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [Quy định sửa mẫu thư ở gói Free](https://supabase.com/changelog/46599-changes-to-email-template-customisation-on-free-tier)
+3. Trong app, mở **Đăng nhập → Quên tài khoản?**. Nhập email đăng ký, dùng mã trong thư để xác minh, rồi đặt mật khẩu mới. Khi quên địa chỉ, app hiển thị gợi ý email đã che ký tự nếu có hồ sơ từng đăng nhập trên thiết bị đó. Để đặt lại mật khẩu, người dùng cần truy cập hộp thư đăng ký.
 
 ### Cấu trúc SQLite trên máy (`wanderlust_v2.db`)
 

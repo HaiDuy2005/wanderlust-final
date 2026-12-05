@@ -30,12 +30,19 @@ async function attachImages(db, rows) {
 // Bảng tin: phân trang bằng LIMIT/OFFSET cho FlatList (onEndReached)
 export async function getFeed({ userId, sort = 'foryou', limit = 10, offset = 0 }) {
   const db = await getDb();
-  const order =
-    sort === 'latest'
-      ? 'p.created_at DESC'
-      : // "Dành cho bạn": ưu tiên bài đánh giá cao rồi đến bài mới
-        'p.rating DESC, p.created_at DESC';
-  const rows = await db.getAllAsync(`${BASE_SELECT} ORDER BY ${order} LIMIT ?2 OFFSET ?3`, [userId, limit, offset]);
+  const order = sort === 'latest' ? 'p.created_at DESC, p.id DESC' : `
+    (p.user_id = ?1 OR EXISTS (
+      SELECT 1 FROM feed_friends f
+      WHERE f.viewer_id = ?1 AND f.friend_remote_id = u.remote_id
+    )) DESC,
+    p.created_at DESC,
+    (p.user_id = ?1) DESC,
+    p.id DESC
+  `;
+  const rows = await db.getAllAsync(
+    `${BASE_SELECT} ORDER BY ${order} LIMIT ?2 OFFSET ?3`,
+    [userId, limit, offset]
+  );
   return attachImages(db, rows);
 }
 
@@ -109,19 +116,38 @@ export async function setLiked(userId, postId, liked) {
 }
 
 // ---------- Bình luận ----------
-export async function getComments(postId) {
+export async function getComments(postId, viewerId) {
   const db = await getDb();
   return db.getAllAsync(
-    `SELECT c.*, u.name AS author_name, u.avatar AS author_avatar
+    `SELECT c.*, u.name AS author_name, u.avatar AS author_avatar, parent_author.name AS reply_to_name,
+       (SELECT COUNT(*) FROM comment_likes l WHERE l.comment_id = c.id AND l.liked = 1) AS like_count,
+       EXISTS(SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?2 AND l.liked = 1) AS is_liked
      FROM comments c JOIN users u ON u.id = c.user_id
-     WHERE c.post_id = ? ORDER BY c.created_at ASC`,
-    [postId]
+     LEFT JOIN comments parent ON parent.id = c.reply_to_id AND parent.post_id = c.post_id
+     LEFT JOIN users parent_author ON parent_author.id = parent.user_id
+     WHERE c.post_id = ?1 ORDER BY c.created_at, c.id`,
+    [postId, viewerId ?? null]
   );
 }
 
-export async function addComment(postId, userId, content) {
+export async function addComment(postId, userId, content, replyToId = null) {
   const db = await getDb();
-  await db.runAsync('INSERT INTO comments (post_id, user_id, content, created_at) VALUES (?,?,?,?)', [postId, userId, content, new Date().toISOString()]);
+  const result = await db.runAsync(
+    `INSERT INTO comments (post_id, user_id, content, created_at, reply_to_id)
+     SELECT ?1, ?2, ?3, ?4, ?5
+     WHERE ?5 IS NULL OR EXISTS (SELECT 1 FROM comments WHERE id = ?5 AND post_id = ?1)`,
+    [postId, userId, content, new Date().toISOString(), replyToId]
+  );
+  if (!result.changes) throw new Error('Bình luận bạn đang trả lời không còn tồn tại.');
+}
+
+export async function setCommentLiked(userId, commentId, liked) {
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT INTO comment_likes (comment_id, user_id, liked, pending) VALUES (?, ?, ?, 1)
+     ON CONFLICT(comment_id, user_id) DO UPDATE SET liked = excluded.liked, pending = 1`,
+    [commentId, userId, liked ? 1 : 0]
+  );
 }
 
 // ---------- Khám phá / tìm kiếm điểm đến ----------

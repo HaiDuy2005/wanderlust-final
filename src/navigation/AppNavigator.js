@@ -8,12 +8,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, shadow } from '../theme';
 import { useAuth } from '../context/AuthContext';
 
-import { LoginScreen, RegisterScreen } from '../screens/AuthScreens';
+import { LoginScreen, RecoverAccountScreen, RegisterScreen } from '../screens/AuthScreens';
 import HomeScreen from '../screens/HomeScreen';
 import ExploreScreen from '../screens/ExploreScreen';
 import CreatePostScreen from '../screens/CreatePostScreen';
 import SavedScreen from '../screens/SavedScreen';
-import { ProfileScreen, EditProfileScreen } from '../screens/ProfileScreens';
+import { ProfileScreen, FriendProfileScreen, EditProfileScreen } from '../screens/ProfileScreens';
 import PostDetailScreen from '../screens/PostDetailScreen';
 import MapScreen from '../screens/MapScreen';
 import FriendsScreen from '../screens/FriendsScreen';
@@ -143,6 +143,16 @@ export default function AppNavigator() {
               }}
             />
             <Stack.Screen
+              name="FriendProfile"
+              component={FriendProfileScreen}
+              options={{
+                title: 'Trang cá nhân',
+                headerTintColor: colors.primary,
+                headerStyle: { backgroundColor: colors.bg },
+                headerShadowVisible: false,
+              }}
+            />
+            <Stack.Screen
               name="EditProfile"
               component={EditProfileScreen}
               options={{
@@ -157,6 +167,7 @@ export default function AppNavigator() {
           <Stack.Navigator screenOptions={{ headerShown: false }}>
             <Stack.Screen name="Login" component={LoginScreen} />
             <Stack.Screen name="Register" component={RegisterScreen} />
+            <Stack.Screen name="RecoverAccount" component={RecoverAccountScreen} />
           </Stack.Navigator>
         )}
       </NavigationContainer>

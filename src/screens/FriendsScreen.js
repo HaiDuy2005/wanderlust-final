@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, SectionList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, Button, EmptyState, Field } from '../components/UI';
@@ -38,7 +39,7 @@ function groupFriendships(friendships, userId) {
 }
 
 export default function FriendsScreen({ navigation, route }) {
-  const { user, incomingFriendRequestIds, refreshIncomingFriendRequests } = useAuth();
+  const { user, syncNow, incomingFriendRequestIds, refreshIncomingFriendRequests } = useAuth();
   const userId = user.remote_id;
   const personId = route.params?.personId;
   const [query, setQuery] = useState('');
@@ -125,6 +126,7 @@ export default function FriendsScreen({ navigation, route }) {
       if (friendship?.status === 'pending' && friendship.requester_id !== userId) {
         refreshIncomingFriendRequests();
       }
+      if (action === 'accept' || (action === 'remove' && friendship.status === 'accepted')) syncNow();
     } catch (error) {
       needsRefresh = error?.status === 409;
       notify(needsRefresh ? 'Lời mời hoặc trạng thái bạn bè đã thay đổi.' : 'Không thực hiện được. Vui lòng thử lại.');
@@ -155,6 +157,7 @@ export default function FriendsScreen({ navigation, route }) {
         disabled={actionsDisabled}
         loading={actingOn === person.id}
         onAction={(action) => change(person, friendship, action)}
+        onOpenProfile={friendship?.status === 'accepted' ? () => navigation.navigate('FriendProfile', { personId: person.id }) : undefined}
       />
     );
   };
@@ -218,7 +221,7 @@ function FriendsEmpty({ discoveryKey, result, loaded, loadError }) {
   return <EmptyState icon="people-outline" title="Chưa có bạn bè hoặc lời mời" text="Tìm người dùng theo tên để gửi lời mời kết bạn." />;
 }
 
-function FriendRow({ person, friendship, userId, disabled, loading, onAction }) {
+function FriendRow({ person, friendship, userId, disabled, loading, onAction, onOpenProfile }) {
   const accepted = friendship?.status === 'accepted';
   const incoming = friendship && !accepted && friendship.requester_id !== userId;
   const outgoing = friendship && !accepted && !incoming;
@@ -232,13 +235,20 @@ function FriendRow({ person, friendship, userId, disabled, loading, onAction }) 
 
   return (
     <View style={s.card}>
-      <View style={s.person}>
+      <TouchableOpacity
+        style={s.person}
+        disabled={!onOpenProfile}
+        accessibilityRole={onOpenProfile ? 'button' : undefined}
+        accessibilityLabel={onOpenProfile ? `Xem trang cá nhân của ${person.name}` : undefined}
+        onPress={onOpenProfile}
+      >
         <Avatar name={person.name} uri={person.avatar_url} size={46} />
         <View style={s.identity}>
           <Text style={s.name}>{person.name}</Text>
           {person.city ? <Text style={s.muted}>{person.city}</Text> : null}
         </View>
-      </View>
+        {onOpenProfile ? <Ionicons name="chevron-forward" size={18} color={colors.textMuted} /> : null}
+      </TouchableOpacity>
       <View style={s.actions}>
         {loading ? <ActivityIndicator style={s.progress} color={colors.primary} /> : null}
         {!friendship ? <Button title="Kết bạn" onPress={() => onAction('send')} disabled={disabled} /> : null}

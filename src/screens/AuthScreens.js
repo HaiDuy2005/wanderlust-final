@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, KeyboardAvoidingView, Platform, TouchableOpacity, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts } from '../theme';
 import { Button, Field } from '../components/UI';
 import { useAuth } from '../context/AuthContext';
+import { isConfigured } from '../config';
+import { listRecoveryEmailHints } from '../db/userRepo';
+import { NetworkError, sendRecoveryCode, updateRecoveredPassword, verifyRecoveryCode } from '../sync/supabase';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -20,9 +23,9 @@ function Brand() {
   );
 }
 
-export function LoginScreen({ navigation }) {
+export function LoginScreen({ navigation, route }) {
   const { login } = useAuth();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(route.params?.email ?? '');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
@@ -51,10 +54,13 @@ export function LoginScreen({ navigation }) {
           <Text style={s.sub}>Đăng nhập để tiếp tục hành trình của bạn.</Text>
           <Field label="Email" value={email} onChangeText={setEmail} placeholder="ban@email.com" keyboardType="email-address" autoCapitalize="none" error={errors.email} />
           <Field label="Mật khẩu" value={password} onChangeText={setPassword} placeholder="Nhập mật khẩu" secure error={errors.password} />
+          <TouchableOpacity accessibilityRole="button" style={s.recoveryLink} onPress={() => navigation.navigate('RecoverAccount', { email })}>
+            <Text style={s.link}>Quên tài khoản?</Text>
+          </TouchableOpacity>
           {errors.form ? <Text style={s.formError}>{errors.form}</Text> : null}
           <Button title="Đăng nhập" onPress={submit} loading={loading} style={{ marginTop: 8 }} />
           <View style={s.switchRow}>
-            <Text style={s.sub}>Chưa có tài khoản? </Text>
+            <Text style={s.switchHint}>Chưa có tài khoản?</Text>
             <TouchableOpacity onPress={() => navigation.navigate('Register')}>
               <Text style={s.link}>Đăng ký</Text>
             </TouchableOpacity>
@@ -105,11 +111,189 @@ export function RegisterScreen({ navigation }) {
           {errors.form ? <Text style={s.formError}>{errors.form}</Text> : null}
           <Button title="Đăng ký" onPress={submit} loading={loading} style={{ marginTop: 8 }} />
           <View style={s.switchRow}>
-            <Text style={s.sub}>Đã có tài khoản? </Text>
+            <Text style={s.switchHint}>Đã có tài khoản?</Text>
             <TouchableOpacity onPress={() => navigation.navigate('Login')}>
               <Text style={s.link}>Đăng nhập</Text>
             </TouchableOpacity>
           </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const recoveryTitles = {
+  email: 'Khôi phục tài khoản',
+  code: 'Nhập mã xác minh',
+  password: 'Đặt mật khẩu mới',
+  done: 'Đã đổi mật khẩu',
+};
+
+function recoveryError(error, fallback) {
+  if (error instanceof NetworkError) return error.message;
+  if (error.status === 429) return 'Thao tác quá nhanh. Vui lòng thử lại sau ít phút.';
+  return fallback;
+}
+
+function sendRecoveryError(error) {
+  if (error.code === 'email_address_not_authorized') {
+    return 'Dịch vụ gửi thư hiện chỉ hỗ trợ thành viên nhóm Supabase. Hãy liên hệ quản trị viên Wanderlust.';
+  }
+  if (error.code === 'email_address_invalid') {
+    return 'Supabase không chấp nhận địa chỉ email này. Hãy kiểm tra lại email đăng ký.';
+  }
+  if (error.code === 'captcha_failed') {
+    return 'Supabase yêu cầu xác minh CAPTCHA khi gửi mã. Hãy liên hệ quản trị viên Wanderlust.';
+  }
+  const status = Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : '';
+  const code = typeof error.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error.code) ? error.code : '';
+  const details = [status, code].filter(Boolean).join(' · ');
+  const reference = details ? ` (${details})` : '';
+  if (error.status >= 500) {
+    return `Máy chủ gặp lỗi khi gửi mã${reference}. Hãy liên hệ quản trị viên Wanderlust.`;
+  }
+  return recoveryError(error, `Chưa gửi được mã${reference}. Vui lòng thử lại sau.`);
+}
+
+export function RecoverAccountScreen({ navigation, route }) {
+  const [step, setStep] = useState('email');
+  const [email, setEmail] = useState(route.params?.email ?? '');
+  const [emailHints, setEmailHints] = useState([]);
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [errors, setErrors] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [resent, setResent] = useState(false);
+  const recoveryToken = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    listRecoveryEmailHints().then((hints) => {
+      if (active) setEmailHints(hints);
+    }).catch(() => {
+      // Vẫn có thể nhập email khi dữ liệu trên máy không đọc được.
+    });
+    return () => { active = false; };
+  }, []);
+
+  const sendCode = async () => {
+    const address = email.trim().toLowerCase();
+    if (!EMAIL_RE.test(address)) return setErrors({ email: 'Email không hợp lệ.' });
+    if (!isConfigured()) return setErrors({ form: 'Chưa cấu hình Supabase cho ứng dụng.' });
+    setBusy(true);
+    setErrors({});
+    try {
+      await sendRecoveryCode(address);
+      setEmail(address);
+      setCode('');
+      setResent(step === 'code');
+      setStep('code');
+    } catch (error) {
+      setErrors({ form: sendRecoveryError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyCode = async () => {
+    if (!/^\d{6,10}$/.test(code)) return setErrors({ code: 'Hãy nhập đầy đủ mã trong email.' });
+    setBusy(true);
+    setErrors({});
+    try {
+      recoveryToken.current = await verifyRecoveryCode(email, code);
+      setCode('');
+      setStep('password');
+    } catch (error) {
+      setErrors({ code: recoveryError(error, 'Mã không đúng hoặc đã hết hạn. Hãy kiểm tra mã hoặc yêu cầu mã mới.') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savePassword = async () => {
+    const validation = {};
+    if (password.length < 6) validation.password = 'Mật khẩu tối thiểu 6 ký tự.';
+    if (confirm !== password) validation.confirm = 'Mật khẩu nhập lại không khớp.';
+    setErrors(validation);
+    if (Object.keys(validation).length) return;
+    setBusy(true);
+    try {
+      await updateRecoveredPassword(recoveryToken.current, password);
+      recoveryToken.current = null;
+      setPassword('');
+      setConfirm('');
+      setStep('done');
+    } catch (error) {
+      if (error.status === 401 || error.code === 'session_expired' || error.code === 'session_not_found') {
+        recoveryToken.current = null;
+        setPassword('');
+        setConfirm('');
+        setStep('code');
+        setErrors({ form: 'Phiên xác minh đã hết hạn. Hãy gửi lại mã.' });
+      } else if (error.code === 'same_password') {
+        setErrors({ password: 'Mật khẩu mới phải khác mật khẩu hiện tại.' });
+      } else if (error.code === 'weak_password') {
+        setErrors({ password: 'Mật khẩu chưa đủ mạnh. Hãy dùng mật khẩu dài hơn và thêm ký tự khác loại.' });
+      } else {
+        setErrors({ form: recoveryError(error, 'Chưa đổi được mật khẩu. Vui lòng thử lại.') });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={s.safe}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+        <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled">
+          <Brand />
+          <Text accessibilityRole="header" style={s.h1}>{recoveryTitles[step]}</Text>
+          {step === 'email' && (
+            <>
+              <Text style={s.sub}>Nhập email bạn dùng để đăng ký Wanderlust.</Text>
+              <Field label="Email đăng ký" value={email} onChangeText={setEmail} placeholder="ban@email.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" editable={!busy} error={errors.email} />
+              {emailHints.length > 0 && <Text style={s.recoveryHint}>Gợi ý email trên thiết bị này: {emailHints.join(', ')}</Text>}
+              <Text style={s.recoveryHint}>Nếu quên địa chỉ, hãy tìm thư từ Wanderlust trong các hộp thư bạn thường dùng.</Text>
+            </>
+          )}
+          {step === 'code' && (
+            <>
+              <Text accessibilityLiveRegion="polite" style={s.sub}>
+                {resent ? 'Đã yêu cầu gửi lại mã. Hãy dùng mã mới nhất trong hộp thư.' : `Nếu ${email} đã đăng ký, bạn sẽ nhận được mã qua email. Hãy kiểm tra cả thư rác.`}
+              </Text>
+              <Field label="Mã xác minh" value={code} onChangeText={(value) => setCode(value.replace(/\D/g, ''))} keyboardType="number-pad" autoComplete="one-time-code" maxLength={10} editable={!busy} error={errors.code} />
+            </>
+          )}
+          {step === 'password' && (
+            <>
+              <Text style={s.sub}>Tạo mật khẩu mới để đăng nhập lại Wanderlust.</Text>
+              <Field label="Mật khẩu mới" value={password} onChangeText={setPassword} autoComplete="new-password" secure editable={!busy} error={errors.password} />
+              <Field label="Nhập lại mật khẩu mới" value={confirm} onChangeText={setConfirm} autoComplete="new-password" secure editable={!busy} error={errors.confirm} />
+            </>
+          )}
+          {step === 'done' && <Text style={s.sub}>Bạn có thể đăng nhập bằng email {email} và mật khẩu mới.</Text>}
+          {errors.form ? <Text accessibilityLiveRegion="polite" style={s.formError}>{errors.form}</Text> : null}
+          {step === 'email' && <Button title="Gửi mã xác minh" onPress={sendCode} loading={busy} />}
+          {step === 'code' && (
+            <>
+              <Button title="Xác minh" onPress={verifyCode} loading={busy} />
+              <View style={[s.switchRow, s.recoveryActions]}>
+                <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={sendCode}>
+                  <Text style={s.link}>Gửi lại mã</Text>
+                </TouchableOpacity>
+                <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => { setErrors({}); setStep('email'); }}>
+                  <Text style={s.link}>Đổi email</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+          {step === 'password' && <Button title="Lưu mật khẩu mới" onPress={savePassword} loading={busy} />}
+          {step === 'done' ? (
+            <Button title="Về đăng nhập" onPress={() => navigation.reset({ index: 0, routes: [{ name: 'Login', params: { email } }] })} />
+          ) : (
+            <Button title="Về đăng nhập" variant="outline" onPress={() => navigation.goBack()} disabled={busy} style={s.backButton} />
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -124,7 +308,12 @@ const s = StyleSheet.create({
   tag: { fontSize: 13, color: colors.textMuted, marginTop: 4 },
   h1: { fontSize: 26, fontFamily: fonts.serif, fontWeight: '700', color: colors.text },
   sub: { fontSize: 14, color: colors.textMuted, marginTop: 4, marginBottom: 20 },
-  link: { color: colors.primary, fontWeight: '700', fontSize: 14, marginTop: 4 },
-  switchRow: { flexDirection: 'row', justifyContent: 'center', marginTop: 24, alignItems: 'center' },
+  switchHint: { fontSize: 14, color: colors.textMuted },
+  link: { color: colors.primary, fontWeight: '700', fontSize: 14 },
+  switchRow: { flexDirection: 'row', justifyContent: 'center', marginTop: 24, alignItems: 'center', columnGap: 5 },
+  recoveryLink: { alignSelf: 'flex-end', paddingVertical: 8, marginBottom: 4 },
+  recoveryHint: { fontSize: 13, color: colors.textMuted, marginBottom: 12 },
+  recoveryActions: { columnGap: 24 },
+  backButton: { marginTop: 20 },
   formError: { color: colors.error, fontSize: 13, marginBottom: 12, textAlign: 'center' },
 });

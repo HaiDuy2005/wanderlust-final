@@ -52,7 +52,7 @@ export function ImageCarousel({ images, height = 280, width, onPress, radiusValu
   );
 }
 
-function PostCard({ post, onPress, onToggleSave, onToggleLike, onComment }) {
+function PostCard({ post, onPress, onAuthorPress, onToggleSave, onToggleLike, onComment }) {
   const { width } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false);
   const cardW = width - 32;
@@ -60,7 +60,13 @@ function PostCard({ post, onPress, onToggleSave, onToggleLike, onComment }) {
 
   return (
     <View style={[s.card, { width: cardW }]}>
-      <View style={s.head}>
+      <TouchableOpacity
+        style={s.head}
+        disabled={!onAuthorPress}
+        accessibilityRole={onAuthorPress ? 'button' : undefined}
+        accessibilityLabel={onAuthorPress ? `Xem trang cá nhân của ${post.author_name}` : undefined}
+        onPress={onAuthorPress ? () => onAuthorPress(post) : undefined}
+      >
         <Avatar name={post.author_name} uri={post.author_avatar} size={40} />
         <View style={{ marginLeft: 10, flex: 1 }}>
           <Text style={s.author}>{post.author_name}</Text>
@@ -72,7 +78,7 @@ function PostCard({ post, onPress, onToggleSave, onToggleLike, onComment }) {
             </Text>
           </View>
         </View>
-      </View>
+      </TouchableOpacity>
 
       <ImageCarousel images={post.images} width={cardW} height={cardW * 1.05} onPress={onPress} />
 

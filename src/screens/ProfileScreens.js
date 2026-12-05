@@ -6,28 +6,92 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, radius } from '../theme';
 import { useAuth } from '../context/AuthContext';
 import { getPostsByUser, getUserStats } from '../db/postRepo';
+import { getUserByRemoteId } from '../db/userRepo';
 import { imageSource } from '../assets';
 import { Avatar, Button, EmptyState, Field, Loading } from '../components/UI';
+import ProfilePhotos, { ProfileCoverImage, coverSource } from '../components/ProfilePhotos';
+import ProfileFriendship from '../components/ProfileFriendship';
+import { findFriendProfile } from '../sync/friends';
 import { pickProfileImage, compressImage } from '../utils/media';
 import { formatDate } from '../utils/format';
 import { notify } from '../utils/notify';
 
-const coverSource = (uri) => uri ? { uri } : require('../../assets/images/da-lat-mist.jpg');
-
 export function ProfileScreen({ navigation }) {
-  const { user, version, logout, incomingFriendRequests } = useAuth();
+  const { user } = useAuth();
+  return <ProfileView navigation={navigation} profile={user} isOwn />;
+}
+
+export function FriendProfileScreen({ navigation, route }) {
+  const { version } = useAuth();
+  const personId = route.params?.personId;
+  const [result, setResult] = useState(null);
+  const [retry, setRetry] = useState(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!personId) return undefined;
+      let active = true;
+      (async () => {
+        const cached = await getUserByRemoteId(personId).catch(() => null);
+        if (!active) return;
+        if (cached) setResult({ personId, profile: cached });
+        try {
+          const [remote] = await findFriendProfile(personId, { full: true });
+          if (!active) return;
+          const profile = remote && {
+            id: cached?.id,
+            name: remote.name,
+            city: remote.city,
+            bio: remote.bio,
+            avatar: remote.avatar_url,
+            cover: remote.cover_url,
+          };
+          setResult({ personId, profile });
+        } catch {
+          if (active && !cached) setResult({ personId, failed: true });
+        }
+      })();
+      return () => { active = false; };
+    }, [personId, retry, version])
+  );
+
+  if (personId && result?.personId !== personId) return <Loading text="Đang tải trang cá nhân..." />;
+  if (!result?.profile) {
+    return (
+      <EmptyState
+        icon="person-outline"
+        title={result?.failed ? 'Không tải được trang cá nhân' : 'Không tìm thấy người dùng'}
+        action={result?.failed ? <Button title="Thử lại" onPress={() => { setResult(null); setRetry((n) => n + 1); }} /> : null}
+      />
+    );
+  }
+  return <ProfileView key={personId} navigation={navigation} profile={result.profile} personId={personId} />;
+}
+
+function ProfileView({ navigation, profile, personId, isOwn = false }) {
+  const { user: viewer, version, logout, incomingFriendRequests } = useAuth();
   const { width } = useWindowDimensions();
   const [tab, setTab] = useState('posts');
-  const [posts, setPosts] = useState(null);
+  const [posts, setPosts] = useState(profile.id == null ? [] : null);
   const [stats, setStats] = useState({ posts: 0, places: 0 });
 
   useFocusEffect(
     useCallback(() => {
-      (async () => {
-        setPosts(await getPostsByUser(user.id, user.id));
-        setStats(await getUserStats(user.id));
-      })();
-    }, [user.id, version])
+      if (profile.id == null) return undefined;
+      let active = true;
+      Promise.all([getPostsByUser(profile.id, viewer.id), getUserStats(profile.id)])
+        .then(([items, totals]) => {
+          if (!active) return;
+          setPosts(items);
+          setStats(totals);
+        })
+        .catch(() => {
+          if (!active) return;
+          setPosts((items) => items ?? []);
+          notify('Không tải được bài viết trên trang cá nhân.');
+        });
+      return () => { active = false; };
+    }, [profile.id, viewer.id, version])
   );
 
   const confirmLogout = () =>
@@ -40,25 +104,16 @@ export function ProfileScreen({ navigation }) {
 
   const Header = (
     <View>
-      <View style={s.cover}>
-        <Image source={coverSource(user.cover)} style={s.coverImage} />
-        <View style={s.coverShade} />
-        <TouchableOpacity style={s.logoutBtn} onPress={confirmLogout}>
-          <Ionicons name="log-out-outline" size={20} color="#fff" />
-        </TouchableOpacity>
-      </View>
+      <ProfilePhotos profile={profile} onLogout={isOwn ? confirmLogout : undefined} />
       <View style={s.info}>
-        <View style={s.avatarRing}>
-          <Avatar name={user.name} uri={user.avatar} size={84} />
-        </View>
-        <Text style={s.name}>{user.name}</Text>
-        {user.city ? (
+        <Text style={s.name}>{profile.name}</Text>
+        {profile.city ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
             <Ionicons name="location-outline" size={13} color={colors.textMuted} />
-            <Text style={s.muted}> {user.city}</Text>
+            <Text style={s.muted}> {profile.city}</Text>
           </View>
         ) : null}
-        <Text style={s.bio}>{user.bio || 'Hãy thêm vài dòng giới thiệu về bản thân.'}</Text>
+        {profile.bio || isOwn ? <Text style={s.bio}>{profile.bio || 'Hãy thêm vài dòng giới thiệu về bản thân.'}</Text> : null}
 
         <View style={s.stats}>
           <Stat n={stats.posts} label="Bài viết" />
@@ -66,19 +121,23 @@ export function ProfileScreen({ navigation }) {
           <Stat n={stats.places} label="Điểm đến" />
         </View>
 
-        <View style={{ flexDirection: 'row', width: '100%' }}>
-          <Button title="Chỉnh sửa trang cá nhân" variant="outline" onPress={() => navigation.navigate('EditProfile')} style={{ flex: 1, marginRight: 8 }} />
-          <Button title="Bản đồ" icon="map-outline" variant="soft" onPress={() => navigation.navigate('Map', { userId: user.id })} />
-        </View>
-        <Button
-          title="Bạn bè"
-          icon="people-outline"
-          variant="soft"
-          badge={incomingFriendRequests}
-          accessibilityLabel={incomingFriendRequests ? `Bạn bè, ${incomingFriendRequests} lời mời đang chờ` : 'Bạn bè'}
-          onPress={() => navigation.navigate('Friends')}
-          style={s.friendsBtn}
-        />
+        {isOwn ? (
+          <>
+            <View style={{ flexDirection: 'row', width: '100%' }}>
+              <Button title="Chỉnh sửa trang cá nhân" variant="outline" onPress={() => navigation.navigate('EditProfile')} style={{ flex: 1, marginRight: 8 }} />
+              <Button title="Bản đồ" icon="map-outline" variant="soft" onPress={() => navigation.navigate('Map', { userId: profile.id })} />
+            </View>
+            <Button
+              title="Bạn bè"
+              icon="people-outline"
+              variant="soft"
+              badge={incomingFriendRequests}
+              accessibilityLabel={incomingFriendRequests ? `Bạn bè, ${incomingFriendRequests} lời mời đang chờ` : 'Bạn bè'}
+              onPress={() => navigation.navigate('Friends')}
+              style={s.friendsBtn}
+            />
+          </>
+        ) : <ProfileFriendship personId={personId} name={profile.name} />}
       </View>
 
       <View style={s.tabs}>
@@ -101,13 +160,13 @@ export function ProfileScreen({ navigation }) {
     <EmptyState
       icon="camera-outline"
       title="Chưa có bài viết nào"
-      text="Hãy ghi lại chuyến đi đầu tiên của bạn."
-      action={<Button title="Tạo bài viết" onPress={() => navigation.navigate('Tạo bài')} />}
+      text={isOwn ? 'Hãy ghi lại chuyến đi đầu tiên của bạn.' : undefined}
+      action={isOwn ? <Button title="Tạo bài viết" onPress={() => navigation.navigate('Tạo bài')} /> : null}
     />
   );
 
   return (
-    <SafeAreaView style={s.safe} edges={['top']}>
+    <SafeAreaView style={s.safe} edges={isOwn ? ['top'] : ['bottom']}>
       {tab === 'posts' ? (
         <FlatList
           key="grid"
@@ -218,8 +277,7 @@ export function EditProfileScreen({ navigation }) {
     <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Đổi ảnh bìa" disabled={busy} onPress={() => changeImage(setCover)} activeOpacity={0.8} style={s.coverPreview}>
-          <Image source={coverSource(cover)} style={s.coverImage} />
-          <View style={s.coverShade} />
+          <ProfileCoverImage source={coverSource(cover)} />
           <Text style={s.coverLabel}>Đổi ảnh bìa</Text>
         </TouchableOpacity>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Đổi ảnh đại diện" disabled={busy} onPress={() => changeImage(setAvatar)} activeOpacity={0.8} style={s.avatarPicker}>
@@ -246,18 +304,13 @@ export function EditProfileScreen({ navigation }) {
 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
-  cover: { height: 150, backgroundColor: colors.primary },
-  coverImage: { width: '100%', height: '100%' },
   coverPreview: { height: 150, borderRadius: radius.lg, overflow: 'hidden', marginBottom: 16 },
   coverLabel: { position: 'absolute', bottom: 12, right: 12, color: '#fff', fontWeight: '700' },
   avatarPicker: { alignSelf: 'center', alignItems: 'center', marginBottom: 24 },
   editActions: { flexDirection: 'row', gap: 8 },
   editAction: { flex: 1 },
   saveError: { color: colors.error, marginBottom: 12 },
-  coverShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(27,67,50,0.35)' },
-  logoutBtn: { position: 'absolute', top: 12, right: 16, width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center' },
-  info: { alignItems: 'center', paddingHorizontal: 20, marginTop: -42 },
-  avatarRing: { padding: 4, backgroundColor: colors.bg, borderRadius: 50 },
+  info: { alignItems: 'center', paddingHorizontal: 20 },
   name: { fontSize: 24, fontFamily: fonts.serif, fontWeight: '700', color: colors.text, marginTop: 8 },
   muted: { fontSize: 12, color: colors.textMuted },
   bio: { fontSize: 14, color: colors.text, textAlign: 'center', lineHeight: 21, marginTop: 8 },

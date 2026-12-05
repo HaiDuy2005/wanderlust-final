@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, RefreshControl, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -19,36 +19,40 @@ export default function HomeScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState(null);
-  const postsRef = useRef([]);
-  postsRef.current = posts;
+  const feedRequest = useRef(null);
 
   const { toggleSave, toggleLike } = usePostActions(setPosts);
 
   const load = useCallback(
-    async (opts = {}) => {
+    async ({ keepCount = false } = {}) => {
+      const previous = feedRequest.current;
+      const sameSort = previous?.sort === sort;
+      const count = sameSort ? previous.count : 0;
+      const limit = keepCount ? Math.max(count, PAGE) : PAGE;
+      const request = { sort, count, loading: true, paging: false, hasMore: false };
+      feedRequest.current = request;
+      if (!sameSort) setLoading(true);
+      setLoadingMore(false);
+      setError(null);
       try {
-        setError(null);
-        // giữ nguyên số bài đã tải khi quay lại màn hình
-        const limit = opts.keepCount ? Math.max(postsRef.current.length, PAGE) : PAGE;
         const rows = await getFeed({ userId: user.id, sort, limit, offset: 0 });
+        if (feedRequest.current !== request) return;
+        request.count = rows.length;
+        request.hasMore = rows.length === limit;
         setPosts(rows);
-        setHasMore(rows.length === limit);
-      } catch (e) {
-        setError('Không tải được bảng tin.');
+      } catch {
+        if (feedRequest.current === request) setError('Không tải được bảng tin.');
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (feedRequest.current === request) {
+          request.loading = false;
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [user.id, sort]
   );
-
-  useEffect(() => {
-    setLoading(true);
-    load();
-  }, [sort]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useFocusEffect(
     useCallback(() => {
@@ -57,28 +61,46 @@ export default function HomeScreen({ navigation }) {
   );
 
   const loadMore = async () => {
-    if (loadingMore || !hasMore || loading) return;
+    const request = feedRequest.current;
+    if (request?.sort !== sort || request.loading || request.paging || !request.hasMore) return;
+    request.paging = true;
     setLoadingMore(true);
     try {
-      const rows = await getFeed({ userId: user.id, sort, limit: PAGE, offset: postsRef.current.length });
+      const rows = await getFeed({ userId: user.id, sort, limit: PAGE, offset: request.count });
+      if (feedRequest.current !== request) return;
+      request.count += rows.length;
+      request.hasMore = rows.length === PAGE;
       setPosts((p) => [...p, ...rows]);
-      setHasMore(rows.length === PAGE);
+    } catch {
+      // Giữ các bài đã tải để người dùng có thể tiếp tục cuộn hoặc kéo để tải lại.
     } finally {
-      setLoadingMore(false);
+      if (feedRequest.current === request) {
+        request.paging = false;
+        setLoadingMore(false);
+      }
     }
   };
+
+  const openAuthorProfile = useCallback(
+    (post) => {
+      if (post.user_id === user.id) navigation.navigate('Cá nhân');
+      else if (post.author_remote_id) navigation.navigate('FriendProfile', { personId: post.author_remote_id });
+    },
+    [navigation, user.id]
+  );
 
   const renderItem = useCallback(
     ({ item }) => (
       <PostCard
         post={item}
         onPress={() => navigation.navigate('PostDetail', { id: item.id })}
+        onAuthorPress={item.user_id === user.id || item.author_remote_id ? openAuthorProfile : undefined}
         onComment={() => navigation.navigate('PostDetail', { id: item.id, focusComments: true })}
         onToggleSave={toggleSave}
         onToggleLike={toggleLike}
       />
     ),
-    [navigation, toggleSave, toggleLike]
+    [navigation, openAuthorProfile, toggleSave, toggleLike, user.id]
   );
 
   const Header = (
@@ -136,8 +158,11 @@ export default function HomeScreen({ navigation }) {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => {
+                const request = feedRequest.current;
                 setRefreshing(true);
-                syncNow().finally(() => load());
+                syncNow().finally(() => {
+                  if (feedRequest.current === request) load();
+                });
               }}
               tintColor={colors.primary}
             />

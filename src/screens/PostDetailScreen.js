@@ -5,7 +5,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, radius } from '../theme';
 import { useAuth } from '../context/AuthContext';
-import { getPostById, getComments, addComment, setSaved, setLiked } from '../db/postRepo';
+import { getPostById, getComments, addComment, setCommentLiked, setSaved, setLiked } from '../db/postRepo';
 import { removePost, pushLike } from '../sync/sync';
 import { ImageCarousel } from '../components/PostCard';
 import MapPreview from '../components/MapPreview';
@@ -21,7 +21,12 @@ export default function PostDetailScreen({ route, navigation }) {
   const [post, setPost] = useState(null);
   const [comments, setComments] = useState([]);
   const [text, setText] = useState('');
+  const [replyTo, setReplyTo] = useState(null);
+  const [sending, setSending] = useState(false);
   const [missing, setMissing] = useState(false);
+  const sendingRef = useRef(false);
+  const changingLikes = useRef(new Set());
+  const inputRef = useRef(null);
   const scrollRef = useRef(null);
   const commentsY = useRef(0);
 
@@ -29,7 +34,7 @@ export default function PostDetailScreen({ route, navigation }) {
     const p = await getPostById(id, user.id);
     if (!p) return setMissing(true);
     setPost(p);
-    setComments(await getComments(id));
+    setComments(await getComments(id, user.id));
   }, [id, user.id]);
 
   useFocusEffect(
@@ -55,13 +60,41 @@ export default function PostDetailScreen({ route, navigation }) {
 
   const send = async () => {
     const t = text.trim();
-    if (!t) return;
-    setText('');
-    await addComment(post.id, user.id, t);
-    setComments(await getComments(post.id));
-    setPost((p) => ({ ...p, comment_count: p.comment_count + 1 }));
-    syncNow(); // đẩy bình luận lên máy chủ (nếu có mạng)
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    if (!t || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await addComment(post.id, user.id, t, replyTo?.id);
+      setText('');
+      setReplyTo(null);
+      syncNow();
+      setComments(await getComments(post.id, user.id));
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    } catch {
+      notify('Không cập nhật được bình luận. Vui lòng thử lại.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  const toggleCommentLike = async (comment) => {
+    if (changingLikes.current.has(comment.id)) return;
+    changingLikes.current.add(comment.id);
+    const liked = !comment.is_liked;
+    try {
+      await setCommentLiked(user.id, comment.id, liked);
+      setComments((current) => current.map((c) => (
+        c.id === comment.id && !!c.is_liked !== liked
+          ? { ...c, is_liked: liked, like_count: c.like_count + (liked ? 1 : -1) }
+          : c
+      )));
+      syncNow();
+    } catch {
+      notify('Không cập nhật được lượt thả tim. Vui lòng thử lại.');
+    } finally {
+      changingLikes.current.delete(comment.id);
+    }
   };
 
   const remove = () =>
@@ -181,11 +214,40 @@ export default function PostDetailScreen({ route, navigation }) {
               comments.map((c) => (
                 <View key={c.id} style={s.comment}>
                   <Avatar name={c.author_name} uri={c.author_avatar} size={34} />
-                  <View style={s.bubble}>
-                    <Text style={{ fontWeight: '700', fontSize: 13, color: colors.text }}>
-                      {c.author_name} <Text style={s.muted}>· {timeAgo(c.created_at)}</Text>
-                    </Text>
-                    <Text style={{ fontSize: 14, color: colors.text, marginTop: 2, lineHeight: 20 }}>{c.content}</Text>
+                  <View style={s.commentBody}>
+                    <View style={s.bubble}>
+                      <Text style={s.commentAuthor}>
+                        {c.author_name} <Text style={s.muted}>· {timeAgo(c.created_at)}</Text>
+                      </Text>
+                      <Text style={s.commentText}>
+                        {c.reply_to_name ? <Text style={s.mention}>@{c.reply_to_name}{' '}</Text> : null}
+                        {c.content}
+                      </Text>
+                    </View>
+                    <View style={s.commentActions}>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={c.is_liked ? 'Bỏ thả tim bình luận' : 'Thả tim bình luận'}
+                        accessibilityState={{ selected: !!c.is_liked }}
+                        onPress={() => toggleCommentLike(c)}
+                        style={s.commentAction}
+                      >
+                        <Ionicons name={c.is_liked ? 'heart' : 'heart-outline'} size={17} color={c.is_liked ? colors.error : colors.textMuted} />
+                        {c.like_count > 0 ? <Text style={s.muted}>{c.like_count}</Text> : null}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={`Trả lời ${c.author_name}`}
+                        disabled={sending}
+                        style={s.commentAction}
+                        onPress={() => {
+                          setReplyTo({ id: c.id, name: c.author_name });
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <Text style={s.replyLabel}>Trả lời</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </View>
               ))
@@ -195,10 +257,20 @@ export default function PostDetailScreen({ route, navigation }) {
       </ScrollView>
 
       <View style={[s.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-        <TextInput value={text} onChangeText={setText} placeholder="Viết bình luận..." placeholderTextColor={colors.textMuted} style={s.commentInput} returnKeyType="send" onSubmitEditing={send} />
-        <TouchableOpacity onPress={send} disabled={!text.trim()} style={[s.send, !text.trim() && { opacity: 0.4 }]}>
-          <Ionicons name="send" size={18} color="#fff" />
-        </TouchableOpacity>
+        {replyTo ? (
+          <View style={s.replyBanner}>
+            <Text style={s.replyTarget} numberOfLines={1}>Đang trả lời <Text style={s.mention}>@{replyTo.name}</Text></Text>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Hủy trả lời" disabled={sending} onPress={() => setReplyTo(null)} style={s.cancelReply}>
+              <Ionicons name="close" size={18} color={colors.textMuted} />
+            </TouchableOpacity>
+          </View>
+        ) : null}
+        <View style={s.composerRow}>
+          <TextInput ref={inputRef} value={text} onChangeText={setText} editable={!sending} placeholder={replyTo ? 'Viết câu trả lời...' : 'Viết bình luận...'} placeholderTextColor={colors.textMuted} style={s.commentInput} returnKeyType="send" onSubmitEditing={send} />
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={replyTo ? 'Gửi câu trả lời' : 'Gửi bình luận'} onPress={send} disabled={sending || !text.trim()} style={[s.send, (sending || !text.trim()) && { opacity: 0.4 }]}>
+            <Ionicons name="send" size={18} color="#fff" />
+          </TouchableOpacity>
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -236,8 +308,19 @@ const s = StyleSheet.create({
   likeBtn: { flexDirection: 'row', alignItems: 'center', marginLeft: 12, minHeight: 48, paddingHorizontal: 16, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   section: { fontSize: 19, fontFamily: fonts.serif, fontWeight: '700', color: colors.text, marginTop: 20, marginBottom: 12 },
   comment: { flexDirection: 'row', marginBottom: 12 },
-  bubble: { flex: 1, marginLeft: 10, backgroundColor: colors.surface, padding: 10, borderRadius: radius.md },
-  composer: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
+  commentBody: { flex: 1, marginLeft: 10 },
+  bubble: { backgroundColor: colors.surface, padding: 10, borderRadius: radius.md },
+  commentAuthor: { fontWeight: '700', fontSize: 13, color: colors.text },
+  commentText: { fontSize: 14, color: colors.text, marginTop: 2, lineHeight: 20 },
+  commentActions: { flexDirection: 'row', gap: 14, paddingLeft: 8 },
+  commentAction: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 32 },
+  replyLabel: { fontSize: 12, fontWeight: '700', color: colors.textMuted },
+  mention: { fontWeight: '700', color: colors.primary },
+  composer: { paddingHorizontal: 16, paddingTop: 10, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
+  composerRow: { flexDirection: 'row', alignItems: 'center' },
+  replyBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  replyTarget: { flex: 1, color: colors.textMuted, fontSize: 13, paddingLeft: 8 },
+  cancelReply: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   commentInput: { flex: 1, minHeight: 44, borderRadius: 22, backgroundColor: colors.bg, paddingHorizontal: 16, color: colors.text, fontSize: 14 },
   send: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
 });

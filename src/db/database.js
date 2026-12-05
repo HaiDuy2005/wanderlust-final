@@ -53,6 +53,13 @@ export async function initDatabase() {
       FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS feed_friends (
+      viewer_id INTEGER NOT NULL,
+      friend_remote_id TEXT NOT NULL,
+      PRIMARY KEY (viewer_id, friend_remote_id),
+      FOREIGN KEY (viewer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     -- Bài viết yêu thích: chỉ lưu trong SQLite trên máy (yêu cầu đề tài)
     CREATE TABLE IF NOT EXISTS saved_posts (
       user_id INTEGER NOT NULL,
@@ -76,7 +83,17 @@ export async function initDatabase() {
       user_id INTEGER NOT NULL,
       content TEXT NOT NULL,
       created_at TEXT NOT NULL,
+      reply_to_id INTEGER REFERENCES comments(id) ON DELETE SET NULL,
+      upload_id TEXT,
       FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS comment_likes (
+      comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      liked INTEGER NOT NULL DEFAULT 1,
+      pending INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (comment_id, user_id)
     );
 
     CREATE TABLE IF NOT EXISTS recent_searches (
@@ -97,6 +114,14 @@ export async function initDatabase() {
   if (!userColumns.some(({ name }) => name === 'cover')) {
     await db.execAsync('ALTER TABLE users ADD COLUMN cover TEXT');
   }
+  const commentColumns = await db.getAllAsync('PRAGMA table_info(comments)');
+  if (!commentColumns.some(({ name }) => name === 'reply_to_id')) {
+    await db.execAsync('ALTER TABLE comments ADD COLUMN reply_to_id INTEGER REFERENCES comments(id) ON DELETE SET NULL');
+  }
+  if (!commentColumns.some(({ name }) => name === 'upload_id')) {
+    await db.execAsync('ALTER TABLE comments ADD COLUMN upload_id TEXT');
+  }
+  await db.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS comments_upload_id ON comments(upload_id)');
   return db;
 }
 
