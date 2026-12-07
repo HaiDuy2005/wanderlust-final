@@ -7,7 +7,7 @@ import { Button, Field } from '../components/UI';
 import { useAuth } from '../context/AuthContext';
 import { isConfigured } from '../config';
 import { listRecoveryEmailHints } from '../db/userRepo';
-import { NetworkError, sendRecoveryCode, updateRecoveredPassword, verifyRecoveryCode } from '../sync/supabase';
+import { NetworkError, sendRecoveryCode, updateRecoveredPassword, verifyRecoveryCode, verifyRecoveryLink } from '../sync/supabase';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -143,16 +143,16 @@ function sendRecoveryError(error) {
     return 'Supabase không chấp nhận địa chỉ email này. Hãy kiểm tra lại email đăng ký.';
   }
   if (error.code === 'captcha_failed') {
-    return 'Supabase yêu cầu xác minh CAPTCHA khi gửi mã. Hãy liên hệ quản trị viên Wanderlust.';
+    return 'Supabase yêu cầu xác minh CAPTCHA khi gửi email. Hãy liên hệ quản trị viên Wanderlust.';
   }
   const status = Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : '';
   const code = typeof error.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error.code) ? error.code : '';
   const details = [status, code].filter(Boolean).join(' · ');
   const reference = details ? ` (${details})` : '';
   if (error.status >= 500) {
-    return `Máy chủ gặp lỗi khi gửi mã${reference}. Hãy liên hệ quản trị viên Wanderlust.`;
+    return `Máy chủ gặp lỗi khi gửi email${reference}. Hãy liên hệ quản trị viên Wanderlust.`;
   }
-  return recoveryError(error, `Chưa gửi được mã${reference}. Vui lòng thử lại sau.`);
+  return recoveryError(error, `Chưa gửi được email${reference}. Vui lòng thử lại sau.`);
 }
 
 export function RecoverAccountScreen({ navigation, route }) {
@@ -160,6 +160,8 @@ export function RecoverAccountScreen({ navigation, route }) {
   const [email, setEmail] = useState(route.params?.email ?? '');
   const [emailHints, setEmailHints] = useState([]);
   const [code, setCode] = useState('');
+  const [link, setLink] = useState('');
+  const [useLink, setUseLink] = useState(true);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [errors, setErrors] = useState({});
@@ -177,7 +179,7 @@ export function RecoverAccountScreen({ navigation, route }) {
     return () => { active = false; };
   }, []);
 
-  const sendCode = async () => {
+  const sendEmail = async () => {
     const address = email.trim().toLowerCase();
     if (!EMAIL_RE.test(address)) return setErrors({ email: 'Email không hợp lệ.' });
     if (!isConfigured()) return setErrors({ form: 'Chưa cấu hình Supabase cho ứng dụng.' });
@@ -187,6 +189,7 @@ export function RecoverAccountScreen({ navigation, route }) {
       await sendRecoveryCode(address);
       setEmail(address);
       setCode('');
+      setLink('');
       setResent(step === 'code');
       setStep('code');
     } catch (error) {
@@ -196,16 +199,30 @@ export function RecoverAccountScreen({ navigation, route }) {
     }
   };
 
-  const verifyCode = async () => {
-    if (!/^\d{6,10}$/.test(code)) return setErrors({ code: 'Hãy nhập đầy đủ mã trong email.' });
+  const verifyEmail = async () => {
+    if (useLink && !link.trim()) return setErrors({ verification: 'Hãy dán liên kết từ email.' });
+    if (!useLink && !/^\d{6,10}$/.test(code)) {
+      return setErrors({ verification: 'Hãy nhập đầy đủ mã trong email.' });
+    }
     setBusy(true);
     setErrors({});
     try {
-      recoveryToken.current = await verifyRecoveryCode(email, code);
+      if (useLink) {
+        const verified = await verifyRecoveryLink(link);
+        recoveryToken.current = verified.accessToken;
+        setEmail(verified.email);
+      } else {
+        recoveryToken.current = await verifyRecoveryCode(email, code);
+      }
       setCode('');
+      setLink('');
       setStep('password');
     } catch (error) {
-      setErrors({ code: recoveryError(error, 'Mã không đúng hoặc đã hết hạn. Hãy kiểm tra mã hoặc yêu cầu mã mới.') });
+      const fallback = useLink
+        ? 'Liên kết không hợp lệ, đã dùng hoặc hết hạn. Hãy yêu cầu email mới.'
+        : 'Mã không đúng hoặc đã hết hạn. Hãy yêu cầu email mới.';
+      const message = error.code === 'invalid_recovery_link' ? error.message : recoveryError(error, fallback);
+      setErrors({ verification: message });
     } finally {
       setBusy(false);
     }
@@ -230,7 +247,7 @@ export function RecoverAccountScreen({ navigation, route }) {
         setPassword('');
         setConfirm('');
         setStep('code');
-        setErrors({ form: 'Phiên xác minh đã hết hạn. Hãy gửi lại mã.' });
+        setErrors({ form: 'Phiên xác minh đã hết hạn. Hãy yêu cầu email mới.' });
       } else if (error.code === 'same_password') {
         setErrors({ password: 'Mật khẩu mới phải khác mật khẩu hiện tại.' });
       } else if (error.code === 'weak_password') {
@@ -248,7 +265,7 @@ export function RecoverAccountScreen({ navigation, route }) {
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled">
           <Brand />
-          <Text accessibilityRole="header" style={s.h1}>{recoveryTitles[step]}</Text>
+          <Text accessibilityRole="header" style={s.h1}>{step === 'code' && useLink ? 'Dán liên kết khôi phục' : recoveryTitles[step]}</Text>
           {step === 'email' && (
             <>
               <Text style={s.sub}>Nhập email bạn dùng để đăng ký Wanderlust.</Text>
@@ -260,9 +277,16 @@ export function RecoverAccountScreen({ navigation, route }) {
           {step === 'code' && (
             <>
               <Text accessibilityLiveRegion="polite" style={s.sub}>
-                {resent ? 'Đã yêu cầu gửi lại mã. Hãy dùng mã mới nhất trong hộp thư.' : `Nếu ${email} đã đăng ký, bạn sẽ nhận được mã qua email. Hãy kiểm tra cả thư rác.`}
+                {resent ? 'Đã yêu cầu gửi lại email. Hãy dùng thư mới nhất.' : `Nếu ${email} đã đăng ký, bạn sẽ nhận được email khôi phục. Hãy kiểm tra cả thư rác.`}
               </Text>
-              <Field label="Mã xác minh" value={code} onChangeText={(value) => setCode(value.replace(/\D/g, ''))} keyboardType="number-pad" autoComplete="one-time-code" maxLength={10} editable={!busy} error={errors.code} />
+              {useLink ? (
+                <>
+                  <Text style={s.recoveryHint}>Trong email, nhấn giữ nút đặt lại mật khẩu, chọn Sao chép liên kết, rồi dán vào ô bên dưới.</Text>
+                  <Field label="Liên kết trong email" value={link} onChangeText={setLink} keyboardType="url" autoCapitalize="none" autoCorrect={false} editable={!busy} error={errors.verification} />
+                </>
+              ) : (
+                <Field label="Mã xác minh" value={code} onChangeText={(value) => setCode(value.replace(/\D/g, ''))} keyboardType="number-pad" autoComplete="one-time-code" maxLength={10} editable={!busy} error={errors.verification} />
+              )}
             </>
           )}
           {step === 'password' && (
@@ -274,18 +298,26 @@ export function RecoverAccountScreen({ navigation, route }) {
           )}
           {step === 'done' && <Text style={s.sub}>Bạn có thể đăng nhập bằng email {email} và mật khẩu mới.</Text>}
           {errors.form ? <Text accessibilityLiveRegion="polite" style={s.formError}>{errors.form}</Text> : null}
-          {step === 'email' && <Button title="Gửi mã xác minh" onPress={sendCode} loading={busy} />}
+          {step === 'email' && <Button title="Gửi email khôi phục" onPress={sendEmail} loading={busy} />}
           {step === 'code' && (
             <>
-              <Button title="Xác minh" onPress={verifyCode} loading={busy} />
+              <Button title="Xác minh" onPress={verifyEmail} loading={busy} />
               <View style={[s.switchRow, s.recoveryActions]}>
-                <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={sendCode}>
-                  <Text style={s.link}>Gửi lại mã</Text>
+                <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={sendEmail}>
+                  <Text style={s.link}>Gửi lại email</Text>
                 </TouchableOpacity>
                 <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => { setErrors({}); setStep('email'); }}>
                   <Text style={s.link}>Đổi email</Text>
                 </TouchableOpacity>
               </View>
+              <TouchableOpacity accessibilityRole="button" disabled={busy} style={s.switchRow} onPress={() => {
+                setErrors({});
+                setCode('');
+                setLink('');
+                setUseLink(!useLink);
+              }}>
+                <Text style={s.link}>{useLink ? 'Nhập mã xác minh' : 'Dán liên kết khôi phục'}</Text>
+              </TouchableOpacity>
             </>
           )}
           {step === 'password' && <Button title="Lưu mật khẩu mới" onPress={savePassword} loading={busy} />}

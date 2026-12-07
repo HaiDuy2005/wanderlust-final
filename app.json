@@ -2,7 +2,13 @@
   "expo": {
     "name": "Wanderlust",
     "slug": "wanderlust",
-    "version": "1.0.0",
+    "owner": "haiduy0807",
+    "version": "1.0.5",
+    "extra": {
+      "eas": {
+        "projectId": "851bafe3-685d-4fbb-8dfd-806b3a6c231c"
+      }
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -23,6 +29,15 @@
       }
     },
     "plugins": [
+      "@maplibre/maplibre-react-native",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends androidx.work.InputMerger { <init>(); }"
+          }
+        }
+      ],
       "expo-sqlite",
       [
         "expo-location",

@@ -129,6 +129,23 @@ export async function verifyRecoveryCode(email, code) {
   return data.access_token;
 }
 
+export async function verifyRecoveryLink(link) {
+  const prefix = `${SUPABASE_URL}/auth/v1/verify?`;
+  const url = link.trim();
+  const query = url.startsWith(prefix) ? url.slice(prefix.length).split('#', 1)[0] : '';
+  const type = query.match(/(?:^|&)type=([^&]*)/)?.[1];
+  const tokenHash = query.match(/(?:^|&)token(?:_hash)?=([A-Za-z0-9_-]{32,256})(?:&|$)/)?.[1];
+  if (type !== 'recovery' || !tokenHash) {
+    throw new ApiError('Hãy sao chép liên kết đặt lại mật khẩu từ email Wanderlust.', 0, 'invalid_recovery_link');
+  }
+
+  const data = await authRequest('verify', { token_hash: tokenHash, type: 'recovery' });
+  if (!data?.access_token || !data.user?.email) {
+    throw new ApiError('Không xác minh được liên kết. Hãy yêu cầu email mới.', 0);
+  }
+  return { accessToken: data.access_token, email: data.user.email };
+}
+
 export async function updateRecoveredPassword(accessToken, password) {
   await authRequest('user', { password }, { method: 'PUT', accessToken });
 }

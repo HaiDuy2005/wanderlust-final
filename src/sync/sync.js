@@ -3,7 +3,7 @@
 //  - pull: tải toàn bộ hồ sơ, bài viết, bình luận, lượt thích về SQLite
 import { getDb } from '../db/database';
 import { getUserById, updateUser } from '../db/userRepo';
-import { deletePost } from '../db/postRepo';
+import { deletePost, updateOwnedPost } from '../db/postRepo';
 import * as api from './supabase';
 import { listFriendships } from './friends';
 
@@ -318,6 +318,36 @@ export function syncAll(myLocalId) {
 }
 
 // ---------- Thao tác lẻ ----------
+export function savePostEdit(user, postId, changes) {
+  return serial(async () => {
+    const db = await getDb();
+    const post = await db.getFirstAsync('SELECT * FROM posts WHERE id = ? AND user_id = ?', [postId, user.id]);
+    if (!post) throw new Error('Không tìm thấy bài viết của bạn.');
+
+    if (!post.remote_id) {
+      await updateOwnedPost(post.id, user.id, { ...post, ...changes });
+      return { pending: true };
+    }
+    if (!user.remote_id) throw new Error('Vui lòng đăng nhập lại để chỉnh sửa bài đã đăng.');
+
+    const body = { ...changes };
+    if (changes.images) {
+      body.images = [];
+      for (const uri of changes.images) {
+        body.images.push(/^(https?:|asset:)/.test(uri) ? uri : await api.uploadImage(uri));
+      }
+    }
+    const rows = await api.rest(`posts?id=eq.${post.remote_id}&user_id=eq.${user.remote_id}`, {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body,
+    });
+    if (!rows?.[0]) throw new Error('Bài viết đã bị xóa hoặc bạn không có quyền chỉnh sửa.');
+    await updateOwnedPost(post.id, user.id, rows[0]);
+    return { pending: false };
+  });
+}
+
 export async function removePost(post) {
   if (post.remote_id) await api.rest(`posts?id=eq.${post.remote_id}`, { method: 'DELETE' });
   await deletePost(post.id);

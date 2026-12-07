@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { View, Text, ScrollView, Image, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, Linking, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -6,8 +6,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, radius } from '../theme';
 import { CATEGORIES } from '../theme';
 import { useAuth } from '../context/AuthContext';
-import { createPost } from '../db/postRepo';
-import { Button, Field, StarRating, Chip } from '../components/UI';
+import { createPost, getPostById } from '../db/postRepo';
+import { savePostEdit } from '../sync/sync';
+import { NetworkError } from '../sync/supabase';
+import { imageSource } from '../assets';
+import { Button, Field, StarRating, Chip, Loading, EmptyState } from '../components/UI';
 import MapPreview from '../components/MapPreview';
 import { pickImages, takePhoto, compressImage, persistImage, getCurrentPlace, MAX_IMAGES } from '../utils/media';
 import { formatBytes, formatCoord, formatDate, toISODate } from '../utils/format';
@@ -16,19 +19,58 @@ import { notify } from '../utils/notify';
 const EMPTY_GPS = { status: 'idle', latitude: null, longitude: null, address: '' };
 
 export default function CreatePostScreen({ navigation }) {
+  return <PostForm navigation={navigation} />;
+}
+
+export function EditPostScreen({ navigation, route }) {
+  const { user } = useAuth();
+  const { id } = route.params;
+  const [post, setPost] = useState(undefined);
+
+  useEffect(() => {
+    let active = true;
+    getPostById(id, user.id).then((result) => {
+      if (active) setPost(result?.user_id === user.id ? result : null);
+    }).catch(() => {
+      if (active) setPost(null);
+    });
+    return () => { active = false; };
+  }, [id, user.id]);
+
+  if (post === undefined) return <Loading />;
+  if (!post) {
+    return (
+      <SafeAreaView style={s.safe}>
+        <EmptyState icon="alert-circle-outline" title="Không mở được bài viết để chỉnh sửa"
+          action={<Button title="Quay lại" onPress={() => navigation.goBack()} />} />
+      </SafeAreaView>
+    );
+  }
+  return <PostForm key={post.id} navigation={navigation} post={post} />;
+}
+
+function PostForm({ navigation, post }) {
   const { user, bump, syncNow } = useAuth();
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [destination, setDestination] = useState('');
-  const [category, setCategory] = useState('thiennhien');
-  const [rating, setRating] = useState(0);
-  const [date, setDate] = useState(new Date());
+  const editing = !!post;
+  const [title, setTitle] = useState(post?.title ?? '');
+  const [content, setContent] = useState(post?.content ?? '');
+  const [destination, setDestination] = useState(post?.destination ?? '');
+  const [category, setCategory] = useState(post?.category ?? 'thiennhien');
+  const [rating, setRating] = useState(post?.rating ?? 0);
+  const [date, setDate] = useState(() => {
+    if (!post) return new Date();
+    const saved = new Date(`${post.travel_date}T00:00:00`);
+    return Number.isNaN(saved.getTime()) ? null : saved;
+  });
   const [showDate, setShowDate] = useState(false);
-  const [photos, setPhotos] = useState([]); // { id, uri, originalSize, compressedSize, processing }
+  const [photos, setPhotos] = useState(() => post?.images.map((uri, index) => ({ id: `saved-${index}`, uri, saved: true })) ?? []);
   const [photoDenied, setPhotoDenied] = useState(false);
-  const [gps, setGps] = useState(EMPTY_GPS);
+  const [gps, setGps] = useState(() => post ? {
+    status: 'ok', latitude: post.latitude, longitude: post.longitude, address: post.address,
+  } : EMPTY_GPS);
   const [errors, setErrors] = useState({});
   const [publishing, setPublishing] = useState(false);
+  const savingEdit = useRef(false);
 
   // ---------- GPS (expo-location) ----------
   const detectLocation = useCallback(async () => {
@@ -36,15 +78,18 @@ export default function CreatePostScreen({ navigation }) {
     const res = await getCurrentPlace();
     if (res.status === 'ok') {
       setGps({ status: 'ok', latitude: res.latitude, longitude: res.longitude, address: res.address, accuracy: res.accuracy });
+    } else if (editing) {
+      setGps((g) => ({ ...g, status: g.latitude == null ? res.status : 'ok' }));
+      notify('Không lấy được vị trí mới.');
     } else {
       setGps({ ...EMPTY_GPS, status: res.status });
     }
-  }, []);
+  }, [editing]);
 
   // Tự động lấy toạ độ khi mở màn hình tạo bài
   useEffect(() => {
-    detectLocation();
-  }, [detectLocation]);
+    if (!editing) detectLocation();
+  }, [detectLocation, editing]);
 
   // ---------- Ảnh (expo-image-picker + expo-image-manipulator) ----------
   const addAssets = async (assets) => {
@@ -94,11 +139,11 @@ export default function CreatePostScreen({ navigation }) {
   // ---------- Đăng bài ----------
   const validate = () => {
     const e = {};
-    if (title.trim().length < 3) e.title = 'Vui lòng nhập tiêu đề (tối thiểu 3 ký tự).';
-    if (content.trim().length < 10) e.content = 'Nhật ký cần ít nhất 10 ký tự.';
-    if (!destination.trim()) e.destination = 'Vui lòng nhập tên điểm đến.';
-    if (photos.length === 0) e.photos = 'Hãy thêm ít nhất một ảnh.';
-    if (rating === 0) e.rating = 'Hãy đánh giá điểm đến từ 1 đến 5 sao.';
+    if (title.trim().length < 3 && (!post || title !== post.title)) e.title = 'Vui lòng nhập tiêu đề (tối thiểu 3 ký tự).';
+    if (content.trim().length < 10 && (!post || content !== post.content)) e.content = 'Nhật ký cần ít nhất 10 ký tự.';
+    if (!destination.trim() && (!post || destination !== post.destination)) e.destination = 'Vui lòng nhập tên điểm đến.';
+    if (photos.length === 0 && (!post || post.images.length > 0)) e.photos = 'Hãy thêm ít nhất một ảnh.';
+    if (rating === 0 && (!post || rating !== post.rating)) e.rating = 'Hãy đánh giá điểm đến từ 1 đến 5 sao.';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -150,17 +195,73 @@ export default function CreatePostScreen({ navigation }) {
     }
   };
 
+  const saveEdits = async () => {
+    if (savingEdit.current || gps.status === 'detecting') return;
+    if (busy) return notify('Ảnh đang được xử lý, vui lòng đợi một chút.');
+    if (!validate()) return;
+
+    const entered = {
+      title, content, destination, category, rating,
+      travel_date: date ? toISODate(date) : post.travel_date,
+      latitude: gps.latitude, longitude: gps.longitude, address: gps.address,
+    };
+    const changes = Object.fromEntries(Object.entries(entered).filter(([key, value]) => value !== post[key]));
+    for (const key of ['title', 'content', 'destination']) {
+      if (key in changes) changes[key] = changes[key].trim();
+    }
+    const photosChanged = photos.length !== post.images.length || photos.some((p, index) => p.uri !== post.images[index]);
+    if (!photosChanged && Object.keys(changes).length === 0) return navigation.goBack();
+
+    savingEdit.current = true;
+    setPublishing(true);
+    try {
+      if (photosChanged) {
+        changes.images = [];
+        for (const photo of photos) changes.images.push(photo.saved ? photo.uri : await persistImage(photo.uri));
+      }
+      const result = await savePostEdit(user, post.id, changes);
+      bump();
+      if (result.pending) {
+        syncNow();
+        notify('Đã lưu chỉnh sửa trên máy. Bài sẽ đồng bộ khi có Internet.');
+      } else {
+        notify('Đã lưu chỉnh sửa bài viết.');
+      }
+      if (navigation.isFocused()) navigation.goBack();
+    } catch (error) {
+      if (navigation.isFocused()) {
+        const message = error instanceof NetworkError
+          ? 'Cần kết nối Internet để cập nhật bài đã đăng. Vui lòng thử lại.'
+          : error?.message || 'Không lưu được chỉnh sửa. Vui lòng thử lại.';
+        Alert.alert('Không lưu được bài viết', message);
+      }
+    } finally {
+      savingEdit.current = false;
+      setPublishing(false);
+    }
+  };
+
+  const submit = editing ? saveEdits : publish;
+  const waitingForLocation = editing && gps.status === 'detecting';
+
   return (
     <SafeAreaView style={s.safe} edges={['top']}>
       <View style={s.header}>
-        <Text style={s.headerTitle}>Tạo bài viết</Text>
-        <TouchableOpacity onPress={publish} disabled={publishing} style={[s.publish, publishing && { opacity: 0.6 }]}>
-          {publishing ? <ActivityIndicator color="#fff" size="small" /> : <Text style={s.publishText}>Đăng</Text>}
+        {editing ? (
+          <View style={s.editHeading}>
+            <TouchableOpacity onPress={() => navigation.goBack()} disabled={publishing} accessibilityRole="button" accessibilityLabel="Quay lại" style={s.back}>
+              <Ionicons name="arrow-back" size={22} color={colors.text} />
+            </TouchableOpacity>
+            <Text style={s.headerTitle}>Chỉnh sửa bài viết</Text>
+          </View>
+        ) : <Text style={s.headerTitle}>Tạo bài viết</Text>}
+        <TouchableOpacity onPress={submit} disabled={publishing || waitingForLocation} style={[s.publish, (publishing || waitingForLocation) && { opacity: 0.6 }]}>
+          {publishing ? <ActivityIndicator color="#fff" size="small" /> : <Text style={s.publishText}>{editing ? 'Lưu' : 'Đăng'}</Text>}
         </TouchableOpacity>
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ScrollView pointerEvents={editing && publishing ? 'none' : 'auto'} contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <Text style={s.kicker}>CÂU CHUYỆN CỦA BẠN</Text>
           <Field label="Tiêu đề" value={title} onChangeText={setTitle} placeholder="Đặt tên cho hành trình" error={errors.title} maxLength={80} />
           <Field label="Nhật ký hành trình" value={content} onChangeText={setContent} placeholder="Kể lại những điều bạn thấy, nghe và cảm nhận..." multiline error={errors.content} />
@@ -205,7 +306,7 @@ export default function CreatePostScreen({ navigation }) {
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
                 {photos.map((p, idx) => (
                   <View key={p.id} style={s.thumbWrap}>
-                    <Image source={{ uri: p.uri }} style={s.thumb} />
+                    <Image source={p.saved ? imageSource(p.uri) : { uri: p.uri }} style={s.thumb} />
                     {p.processing && (
                       <View style={s.thumbOverlay}>
                         <ActivityIndicator color="#fff" />
@@ -223,13 +324,13 @@ export default function CreatePostScreen({ navigation }) {
                   </View>
                 ))}
               </ScrollView>
-              <View style={s.sizeBox}>
+              {(!editing || totalOriginal > 0 || totalCompressed > 0) && <View style={s.sizeBox}>
                 <Ionicons name="contract-outline" size={16} color={colors.primary} />
                 <Text style={s.sizeText}>
                   {photos.length} ảnh · Gốc {formatBytes(totalOriginal)} → Sau nén {formatBytes(totalCompressed)}
                   {totalOriginal > 0 && totalCompressed > 0 ? ` (giảm ${Math.max(0, Math.round((1 - totalCompressed / totalOriginal) * 100))}%)` : ''}
                 </Text>
-              </View>
+              </View>}
             </>
           )}
 
@@ -242,11 +343,11 @@ export default function CreatePostScreen({ navigation }) {
           <Text style={[s.label, { marginTop: 16 }]}>Ngày đi</Text>
           <TouchableOpacity style={s.dateBtn} onPress={() => setShowDate((v) => !v)}>
             <Ionicons name="calendar-outline" size={20} color={colors.primary} />
-            <Text style={s.dateText}>{formatDate(date.toISOString())}</Text>
+            <Text style={s.dateText}>{date ? formatDate(date.toISOString()) : 'Chọn ngày đi'}</Text>
           </TouchableOpacity>
           {showDate && (
             <DateTimePicker
-              value={date}
+              value={date ?? new Date()}
               mode="date"
               maximumDate={new Date()}
               display={Platform.OS === 'ios' ? 'inline' : 'default'}
@@ -260,8 +361,11 @@ export default function CreatePostScreen({ navigation }) {
           {/* ---- Vị trí GPS ---- */}
           <Text style={[s.kicker, { marginTop: 24 }]}>VỊ TRÍ GPS</Text>
           <GpsPanel gps={gps} onRefresh={detectLocation} />
+          {editing && gps.latitude != null && gps.status !== 'detecting' && (
+            <Button title="Bỏ vị trí" variant="outline" onPress={() => setGps({ ...EMPTY_GPS, status: 'ok', address: null })} style={{ marginTop: 8 }} />
+          )}
 
-          <Button title="Đăng bài viết" onPress={publish} loading={publishing} disabled={busy} style={{ marginTop: 28 }} />
+          <Button title={editing ? 'Lưu chỉnh sửa' : 'Đăng bài viết'} onPress={submit} loading={publishing} disabled={busy || waitingForLocation} style={{ marginTop: 28 }} />
           {busy && <Text style={[s.hint, { textAlign: 'center', marginTop: 8 }]}>Đang nén ảnh, vui lòng đợi...</Text>}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -329,6 +433,8 @@ const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, height: 56, borderBottomWidth: 1, borderBottomColor: colors.border },
   headerTitle: { fontSize: 22, fontFamily: fonts.serif, fontWeight: '700', color: colors.text },
+  editHeading: { flexDirection: 'row', alignItems: 'center', flex: 1 },
+  back: { width: 40, height: 44, justifyContent: 'center' },
   publish: { backgroundColor: colors.primary, minWidth: 72, height: 40, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   publishText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   scroll: { padding: 16, paddingBottom: 48 },

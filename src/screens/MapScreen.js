@@ -1,18 +1,17 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback } from 'react';
 import { View, Text, Image, FlatList, TouchableOpacity, StyleSheet, Linking } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import MapView, { Marker } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, radius, shadow } from '../theme';
 import { useAuth } from '../context/AuthContext';
 import { getPostsWithLocation } from '../db/postRepo';
 import { imageSource } from '../assets';
-import { Button, EmptyState, Loading, StarRating } from '../components/UI';
+import { EmptyState, Loading, StarRating } from '../components/UI';
+import TravelMap from '../components/TravelMap';
 import { getCurrentPlace } from '../utils/media';
+import { hasMapCoordinate } from '../utils/maps';
 import { notify } from '../utils/notify';
-
-const VN = { latitude: 15.9, longitude: 107.5, latitudeDelta: 14, longitudeDelta: 14 };
 
 // Bản đồ hành trình: mỗi marker là toạ độ GPS gắn với một bài viết.
 // route.params.userId: chỉ hiển thị hành trình của một người dùng (bản đồ cá nhân)
@@ -22,38 +21,32 @@ export default function MapScreen({ navigation, route }) {
   const onlyUser = route.params?.userId;
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState(null);
-  const [mode, setMode] = useState('map'); // 'map' | 'list'
+  const [selectedId, setSelectedId] = useState(null);
+  const [mode, setMode] = useState('map');
+  const [mapUnavailable, setMapUnavailable] = useState(false);
   const [me, setMe] = useState(null);
-  const mapRef = useRef(null);
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
       (async () => {
-        let list = await getPostsWithLocation(user.id);
-        if (onlyUser) list = list.filter((p) => p.user_id === onlyUser);
-        setPosts(list);
-        setLoading(false);
-        if (list.length && mapRef.current) {
-          setTimeout(
-            () =>
-              mapRef.current?.fitToCoordinates(
-                list.map((p) => ({ latitude: p.latitude, longitude: p.longitude })),
-                { edgePadding: { top: 120, right: 60, bottom: 220, left: 60 }, animated: true }
-              ),
-            500
-          );
+        try {
+          const list = await getPostsWithLocation(user.id);
+          if (active) setPosts(list.filter((p) => hasMapCoordinate(p) && (!onlyUser || p.user_id === onlyUser)));
+        } catch {
+          if (active) notify('Không tải được danh sách địa điểm.');
+        } finally {
+          if (active) setLoading(false);
         }
       })();
+      return () => { active = false; };
     }, [user.id, onlyUser, version])
   );
 
   const locateMe = async () => {
     const res = await getCurrentPlace();
-    if (res.status === 'ok') {
-      const c = { latitude: res.latitude, longitude: res.longitude };
-      setMe(c);
-      mapRef.current?.animateToRegion({ ...c, latitudeDelta: 0.05, longitudeDelta: 0.05 }, 600);
+    if (res.status === 'ok' && hasMapCoordinate(res)) {
+      setMe({ latitude: res.latitude, longitude: res.longitude });
     } else if (res.status === 'denied') {
       notify('Chưa được cấp quyền vị trí.');
       Linking.openSettings();
@@ -63,6 +56,7 @@ export default function MapScreen({ navigation, route }) {
   };
 
   const places = new Set(posts.map((p) => p.destination)).size;
+  const selected = posts.find((p) => p.id === selectedId);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -70,24 +64,14 @@ export default function MapScreen({ navigation, route }) {
         <Loading />
       ) : mode === 'map' ? (
         <>
-          <MapView
-            ref={mapRef}
-            style={StyleSheet.absoluteFill}
-            initialRegion={VN}
-            showsUserLocation={!!me}
-            toolbarEnabled={false}
-            onPress={() => setSelected(null)}
-          >
-            {posts.map((p) => (
-              <Marker
-                key={p.id}
-                coordinate={{ latitude: p.latitude, longitude: p.longitude }}
-                title={p.destination}
-                pinColor={selected?.id === p.id ? colors.accent : colors.primary}
-                onPress={() => setSelected(p)}
-              />
-            ))}
-          </MapView>
+          <TravelMap
+            points={posts}
+            interactive
+            currentLocation={me}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onError={() => { setMapUnavailable(true); setMode('list'); }}
+          />
 
           <View style={[s.top, { top: insets.top + 8 }]} pointerEvents="box-none">
             <TouchableOpacity style={s.round} onPress={() => navigation.goBack()}>
@@ -130,6 +114,9 @@ export default function MapScreen({ navigation, route }) {
             data={posts}
             keyExtractor={(p) => String(p.id)}
             contentContainerStyle={{ padding: 16, paddingBottom: 100 }}
+            ListHeaderComponent={mapUnavailable && (
+              <Text style={s.mapUnavailable}>Không tải được bản đồ. Chạm Bản đồ để thử lại.</Text>
+            )}
             ListEmptyComponent={<EmptyState icon="map-outline" title="Chưa có địa điểm nào" text="Tạo bài viết có tọa độ GPS để ghim lên bản đồ." />}
             renderItem={({ item }) => (
               <TouchableOpacity style={s.listRow} onPress={() => navigation.navigate('PostDetail', { id: item.id })}>
@@ -163,7 +150,11 @@ export default function MapScreen({ navigation, route }) {
           ['map', 'map-outline', 'Bản đồ'],
           ['list', 'list-outline', 'Danh sách'],
         ].map(([key, icon, label]) => (
-          <TouchableOpacity key={key} style={[s.toggleBtn, mode === key && { backgroundColor: colors.primary }]} onPress={() => setMode(key)}>
+          <TouchableOpacity
+            key={key}
+            style={[s.toggleBtn, mode === key && { backgroundColor: colors.primary }]}
+            onPress={() => { if (key === 'map') setMapUnavailable(false); setMode(key); }}
+          >
             <Ionicons name={icon} size={16} color={mode === key ? '#fff' : colors.text} />
             <Text style={[s.toggleText, mode === key && { color: '#fff' }]}>{label}</Text>
           </TouchableOpacity>
@@ -184,6 +175,7 @@ const s = StyleSheet.create({
   sheet: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', backgroundColor: '#fff', borderRadius: radius.lg, padding: 12, ...shadow },
   sheetImg: { width: 84, height: 84, borderRadius: radius.md, backgroundColor: colors.sage },
   sheetTag: { fontSize: 10, fontWeight: '700', letterSpacing: 1.2, color: colors.accent },
+  mapUnavailable: { color: colors.textMuted, fontSize: 13, marginBottom: 12 },
   sheetTitle: { fontSize: 15, fontWeight: '700', color: colors.text, marginVertical: 2 },
   link: { marginTop: 4, color: colors.primary, fontWeight: '700', fontSize: 12 },
   listRow: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: radius.md, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: colors.border },

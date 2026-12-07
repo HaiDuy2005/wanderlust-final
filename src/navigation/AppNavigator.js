@@ -11,7 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { LoginScreen, RecoverAccountScreen, RegisterScreen } from '../screens/AuthScreens';
 import HomeScreen from '../screens/HomeScreen';
 import ExploreScreen from '../screens/ExploreScreen';
-import CreatePostScreen from '../screens/CreatePostScreen';
+import CreatePostScreen, { EditPostScreen } from '../screens/CreatePostScreen';
 import SavedScreen from '../screens/SavedScreen';
 import { ProfileScreen, FriendProfileScreen, EditProfileScreen } from '../screens/ProfileScreens';
 import PostDetailScreen from '../screens/PostDetailScreen';
@@ -131,6 +131,7 @@ export default function AppNavigator() {
           <Stack.Navigator>
             <Stack.Screen name="Tabs" component={Tabs} options={{ headerShown: false }} />
             <Stack.Screen name="PostDetail" component={PostDetailScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="EditPost" component={EditPostScreen} options={{ headerShown: false }} />
             <Stack.Screen name="Map" component={MapScreen} options={{ headerShown: false }} />
             <Stack.Screen
               name="Friends"

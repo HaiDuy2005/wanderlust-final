@@ -146,9 +146,19 @@ export default function PostDetailScreen({ route, navigation }) {
                 <Ionicons name={post.is_saved ? 'bookmark' : 'bookmark-outline'} size={21} color={post.is_saved ? colors.primary : colors.text} />
               </TouchableOpacity>
               {post.user_id === user.id && (
-                <TouchableOpacity style={s.round} onPress={remove}>
-                  <Ionicons name="trash-outline" size={20} color={colors.error} />
-                </TouchableOpacity>
+                <>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Chỉnh sửa bài viết"
+                    style={[s.round, { marginRight: 8 }]}
+                    onPress={() => navigation.navigate('EditPost', { id: post.id })}
+                  >
+                    <Ionicons name="create-outline" size={20} color={colors.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.round} onPress={remove}>
+                    <Ionicons name="trash-outline" size={20} color={colors.error} />
+                  </TouchableOpacity>
+                </>
               )}
             </View>
           </View>

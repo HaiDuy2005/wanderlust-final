@@ -90,6 +90,25 @@ export async function deletePost(id) {
   await db.runAsync('DELETE FROM posts WHERE id = ?', [id]);
 }
 
+export async function updateOwnedPost(id, userId, post) {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    const result = await db.runAsync(
+      `UPDATE posts SET title = ?, content = ?, destination = ?, category = ?, rating = ?,
+        travel_date = ?, latitude = ?, longitude = ?, address = ? WHERE id = ? AND user_id = ?`,
+      [post.title, post.content, post.destination, post.category ?? 'thiennhien', post.rating,
+        post.travel_date, post.latitude, post.longitude, post.address, id, userId]
+    );
+    if (!result.changes) throw new Error('Không tìm thấy bài viết của bạn.');
+    if (!post.images) return;
+
+    await db.runAsync('DELETE FROM post_images WHERE post_id = ?', [id]);
+    for (const [position, uri] of post.images.entries()) {
+      await db.runAsync('INSERT INTO post_images (post_id, uri, position) VALUES (?, ?, ?)', [id, uri, position]);
+    }
+  });
+}
+
 // ---------- Lưu bài yêu thích ----------
 export async function setSaved(userId, postId, saved) {
   const db = await getDb();

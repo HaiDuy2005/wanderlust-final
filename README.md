@@ -30,7 +30,7 @@ Lần đầu mở app, bấm **Đăng ký** để tạo tài khoản Supabase. H
 | **expo-location**: tự động lấy toạ độ GPS | Tự lấy khi mở màn Tạo bài + nút "Lấy vị trí hiện tại"; hiển thị vĩ độ/kinh độ, địa chỉ (reverse geocode), bản đồ; xử lý các trạng thái: đang xác định, từ chối quyền, GPS tắt | `utils/media.js` (`getCurrentPlace`) |
 | **expo-image-picker**: chọn bộ sưu tập ảnh | Chọn nhiều ảnh (tối đa 10) hoặc chụp bằng camera, xem trước, xoá từng ảnh, xử lý từ chối quyền | `utils/media.js` (`pickImages`) |
 | Nén ảnh | `expo-image-manipulator`: thu nhỏ ≤ 1080px, JPEG 70%; hiển thị dung lượng gốc → sau nén | `utils/media.js` (`compressImage`) |
-| Bản đồ hành trình | `react-native-maps`: marker theo toạ độ bài viết, thẻ chi tiết khi chạm marker, nút vị trí hiện tại, chuyển Bản đồ/Danh sách, bản đồ cá nhân | `screens/MapScreen.js` |
+| Bản đồ hành trình | Ghim theo toạ độ bài viết, thẻ chi tiết khi chạm ghim, nút vị trí hiện tại, chuyển Bản đồ/Danh sách, bản đồ cá nhân | `screens/MapScreen.js` |
 
 ## 3. Đồng bộ nhiều máy (Supabase) + SQLite
 
@@ -62,16 +62,17 @@ Nếu dùng Supabase đã thiết lập từ trước khi có tính năng ảnh 
 
 ### Khôi phục tài khoản qua email
 
-1. Trong Supabase, mở **Authentication → Email Templates → Reset Password**. Đặt tiêu đề `Mã khôi phục tài khoản Wanderlust` và nội dung sau để ứng dụng có thể xác minh mã trực tiếp trong Expo Go.
+Trong Expo Go hoặc bản app cài riêng, vào **Đăng nhập → Quên tài khoản? → Gửi email khôi phục**. Với mẫu mặc định của Supabase, nhấn giữ nút đặt lại mật khẩu trong email mới, chọn **Sao chép liên kết**, rồi dán vào Wanderlust để xác minh và đặt mật khẩu mới. Nếu đã mở liên kết trong trình duyệt, hãy yêu cầu email mới và sao chép liên kết từ thư mới.
 
-   ```html
-   <h2>Khôi phục tài khoản Wanderlust</h2>
-   <p>Mã xác minh của bạn là <strong>{{ .Token }}</strong>.</p>
-   <p>Nhập mã này trong ứng dụng Wanderlust. Nếu bạn không yêu cầu mã, hãy bỏ qua email này.</p>
-   ```
+Dịch vụ gửi thư mặc định của Supabase chỉ gửi đến địa chỉ thành viên nhóm và có giới hạn gửi. Để gửi cho người dùng ngoài nhóm hoặc dùng mẫu mã xác minh, hãy cấu hình **Custom SMTP**. Sau đó có thể mở **Authentication → Email Templates → Reset Password**, đặt tiêu đề `Mã khôi phục tài khoản Wanderlust` và dùng mẫu sau. Người nhận chọn **Nhập mã xác minh** trong app. [Tài liệu Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [Quy định sửa mẫu thư ở gói Free](https://supabase.com/changelog/46599-changes-to-email-template-customisation-on-free-tier)
 
-2. Cấu hình **Custom SMTP** cho người dùng ngoài nhóm dự án. Dịch vụ gửi thư mặc định của Supabase chỉ gửi đến địa chỉ thành viên nhóm và có giới hạn gửi. Một số dự án Free cũng cần SMTP riêng để lưu mẫu thư tùy chỉnh. [Tài liệu Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [Quy định sửa mẫu thư ở gói Free](https://supabase.com/changelog/46599-changes-to-email-template-customisation-on-free-tier)
-3. Trong app, mở **Đăng nhập → Quên tài khoản?**. Nhập email đăng ký, dùng mã trong thư để xác minh, rồi đặt mật khẩu mới. Khi quên địa chỉ, app hiển thị gợi ý email đã che ký tự nếu có hồ sơ từng đăng nhập trên thiết bị đó. Để đặt lại mật khẩu, người dùng cần truy cập hộp thư đăng ký.
+```html
+<h2>Khôi phục tài khoản Wanderlust</h2>
+<p>Mã xác minh của bạn là <strong>{{ .Token }}</strong>.</p>
+<p>Nhập mã này trong ứng dụng Wanderlust. Nếu bạn không yêu cầu mã, hãy bỏ qua email này.</p>
+```
+
+Khi quên địa chỉ, app hiển thị gợi ý email đã che ký tự nếu có hồ sơ từng đăng nhập trên thiết bị đó. Để đặt lại mật khẩu, người dùng cần truy cập hộp thư đăng ký.
 
 ### Cấu trúc SQLite trên máy (`wanderlust_v2.db`)
 
@@ -108,7 +109,7 @@ assets/images/            ảnh mẫu (Hà Giang, Đà Lạt...)
 
 ## 5. Lưu ý
 
-- Bản đồ dùng `react-native-maps`; trên Expo Go chạy được cả Android và iOS. Khi build app riêng (APK) cho Android cần có Google Maps API key.
+- Bản cài riêng dùng MapLibre với bản đồ OpenFreeMap, không cần API key. Expo Go dùng `react-native-maps` có sẵn trong Expo Go. Khi không tải được bản đồ, vẫn có thể xem nội dung bài viết và danh sách địa điểm. [Hướng dẫn tích hợp OpenFreeMap](https://openfreemap.org/quick_start/)
 - Reverse geocode (đổi toạ độ thành địa chỉ) cần Internet; nếu offline app vẫn lưu toạ độ.
 - Ảnh người dùng chọn được nén rồi chép vào thư mục tài liệu của app, sau đó tải lên Supabase Storage; trong bài viết lưu đường dẫn công khai của ảnh.
 - Cần Internet để đăng ký/đăng nhập lần đầu và để thấy bài của máy khác. Bài đã tải về vẫn xem được khi offline.
