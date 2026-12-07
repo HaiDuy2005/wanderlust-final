@@ -70,7 +70,7 @@ export async function persistImage(uri) {
 
 // ---------- expo-location: lấy tọa độ GPS ----------
 // status: 'ok' | 'denied' | 'disabled' | 'error'
-export async function getCurrentPlace() {
+export async function getCurrentPlace({ includeAddress = true } = {}) {
   try {
     const perm = await Location.requestForegroundPermissionsAsync();
     if (!perm.granted) return { status: 'denied' };
@@ -80,6 +80,8 @@ export async function getCurrentPlace() {
 
     const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
     const { latitude, longitude } = pos.coords;
+
+    if (!includeAddress) return { status: 'ok', latitude, longitude };
 
     let address = '';
     try {

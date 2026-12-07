@@ -5,21 +5,39 @@ import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, radius, shadow, CATEGORIES } from '../theme';
 import { useAuth } from '../context/AuthContext';
-import { getDestinations, searchPosts, getRecentSearches, addRecentSearch, clearRecentSearches } from '../db/postRepo';
+import { getDestinations, getNearbyDestinations, searchPosts, getRecentSearches, addRecentSearch, clearRecentSearches, NEARBY_RADIUS_KM } from '../db/postRepo';
+import { hasMapCoordinate } from '../utils/maps';
+import { getCurrentPlace } from '../utils/media';
 import { imageSource } from '../assets';
 import { Chip, EmptyState, Loading, SectionTitle, StarRating } from '../components/UI';
+
+const LOCATION_MESSAGES = {
+  denied: 'Bạn có thể cho phép truy cập vị trí để xem các điểm đến gần mình.',
+  disabled: 'Hãy bật dịch vụ vị trí để xem các điểm đến gần bạn.',
+  error: 'Chưa xác định được vị trí. Bạn có thể thử lại.',
+};
+
+function formatDistance(distanceKm) {
+  if (distanceKm < 0.1) return 'Dưới 100 m';
+  if (distanceKm < 1) return 'Khoảng ' + Math.round(distanceKm * 1000) + ' m';
+  return 'Khoảng ' + distanceKm.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' km';
+}
 
 export default function ExploreScreen({ navigation, route }) {
   const { user, version } = useAuth();
   const { width } = useWindowDimensions();
   const [query, setQuery] = useState('');
-  const [submitted, setSubmitted] = useState('');
+
   const [category, setCategory] = useState('all');
   const [destinations, setDestinations] = useState([]);
-  const [results, setResults] = useState([]);
+  const [searchResult, setSearchResult] = useState(null);
   const [recent, setRecent] = useState([]);
   const [loading, setLoading] = useState(true);
   const inputRef = useRef(null);
+  const [origin, setOrigin] = useState(null);
+  const [locating, setLocating] = useState(false);
+  const [locationMessage, setLocationMessage] = useState('');
+  const [nearby, setNearby] = useState(null);
 
   const loadDestinations = useCallback(async () => {
     setDestinations(await getDestinations({ category }));
@@ -33,6 +51,54 @@ export default function ExploreScreen({ navigation, route }) {
     }, [loadDestinations, version])
   );
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!origin) return undefined;
+
+      let active = true;
+      getNearbyDestinations({ origin, category }).then(
+        (items) => {
+          if (active) setNearby({ category, items });
+        },
+        () => {
+          if (active) {
+            setOrigin(null);
+            setNearby(null);
+            setLocationMessage('Không tải được điểm đến gần bạn. Hãy thử lại.');
+          }
+        }
+      );
+
+      return () => { active = false; };
+    }, [origin, category, version])
+  );
+
+  const toggleNearby = async () => {
+    if (origin) {
+      setOrigin(null);
+      setNearby(null);
+      return;
+    }
+
+    setLocationMessage('');
+    setLocating(true);
+    let timer;
+    try {
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ status: 'error' }), 15000);
+      });
+      const place = await Promise.race([getCurrentPlace({ includeAddress: false }), timeout]);
+      if (place.status === 'ok' && hasMapCoordinate(place)) {
+        setOrigin(place);
+      } else {
+        setLocationMessage(LOCATION_MESSAGES[place.status] || LOCATION_MESSAGES.error);
+      }
+    } finally {
+      clearTimeout(timer);
+      setLocating(false);
+    }
+  };
+
   // nút tìm kiếm ở Trang chủ -> focus ô tìm kiếm
   useEffect(() => {
     if (route.params?.focusSearch) setTimeout(() => inputRef.current?.focus(), 300);
@@ -42,17 +108,26 @@ export default function ExploreScreen({ navigation, route }) {
   useEffect(() => {
     const kw = query.trim();
     if (!kw) {
-      setSubmitted('');
-      setResults([]);
+      setSearchResult(null);
       return;
     }
+    let active = true;
     const t = setTimeout(async () => {
-      const [dests, posts] = await Promise.all([getDestinations({ keyword: kw }), searchPosts({ userId: user.id, keyword: kw })]);
-      setResults({ dests, posts });
-      setSubmitted(kw);
+      try {
+        const [dests, posts] = await Promise.all([
+          origin ? getNearbyDestinations({ origin, category, keyword: kw }) : getDestinations({ keyword: kw }),
+          searchPosts({ userId: user.id, keyword: kw, origin, category }),
+        ]);
+        if (active) setSearchResult({ keyword: kw, origin, category, dests, posts });
+      } catch {
+        if (active) setSearchResult({ keyword: kw, origin, category, error: true });
+      }
     }, 250);
-    return () => clearTimeout(t);
-  }, [query, user.id]);
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
+  }, [query, user.id, origin, category]);
 
   const submit = async () => {
     const kw = query.trim();
@@ -62,7 +137,16 @@ export default function ExploreScreen({ navigation, route }) {
   };
 
   const cardW = (width - 16 * 2 - 12) / 2;
-  const searching = query.trim().length > 0;
+  const keyword = query.trim();
+  const searching = keyword.length > 0;
+  const results = searchResult?.keyword === keyword && searchResult.origin === origin &&
+    searchResult.category === category ? searchResult : null;
+  const nearbyItems = origin && nearby?.category === category ? nearby.items : null;
+  const displayedDestinations = origin ? (nearbyItems ?? []) : destinations;
+  const nearbyRange = 'trong bán kính ' + NEARBY_RADIUS_KM + ' km';
+  const nearbyMessage = origin
+    ? nearbyItems == null ? 'Đang tìm điểm đến gần bạn…' : 'Khoảng cách đường chim bay, ' + nearbyRange + '.'
+    : locationMessage;
 
   const openDestination = (name) => {
     setQuery(name);
@@ -80,6 +164,7 @@ export default function ExploreScreen({ navigation, route }) {
         <Text style={s.cardTitle} numberOfLines={1}>
           {item.destination}
         </Text>
+        {item.distanceKm != null && <Text style={s.cardSub}>{formatDistance(item.distanceKm)}</Text>}
         <Text style={s.cardSub}>{item.post_count} bài viết</Text>
       </View>
     </TouchableOpacity>
@@ -103,7 +188,7 @@ export default function ExploreScreen({ navigation, route }) {
           onChangeText={setQuery}
           onSubmitEditing={submit}
           returnKeyType="search"
-          placeholder="Bạn muốn đi đâu?"
+          placeholder={origin ? 'Tìm ' + nearbyRange : 'Bạn muốn đi đâu?'}
           placeholderTextColor={colors.textMuted}
           style={s.searchInput}
         />
@@ -114,7 +199,7 @@ export default function ExploreScreen({ navigation, route }) {
         ) : null}
       </View>
 
-      {loading ? (
+      {loading || (searching && !results) ? (
         <Loading />
       ) : searching ? (
         <FlatList
@@ -143,7 +228,15 @@ export default function ExploreScreen({ navigation, route }) {
             ) : null
           }
           ListEmptyComponent={
-            <EmptyState icon="search-outline" title="Không tìm thấy kết quả" text={`Không có điểm đến hoặc bài viết nào khớp với "${submitted || query}". Hãy thử từ khóa khác.`} />
+            !results.dests?.length && (
+              <EmptyState
+                icon="search-outline"
+                title={results.error ? 'Không tải được kết quả' : 'Không tìm thấy kết quả'}
+                text={results.error
+                  ? 'Hãy thử tìm lại.'
+                  : 'Không có điểm đến hoặc bài viết nào khớp với "' + keyword + '"' + (origin ? ' ' + nearbyRange : '') + '.'}
+              />
+            )
           }
           renderItem={({ item }) => (
             <TouchableOpacity style={s.row} activeOpacity={0.85} onPress={() => navigation.navigate('PostDetail', { id: item.id })}>
@@ -163,7 +256,7 @@ export default function ExploreScreen({ navigation, route }) {
         />
       ) : (
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 32 }} showsVerticalScrollIndicator={false}>
-          {recent.length > 0 && (
+          {!origin && recent.length > 0 && (
             <View style={{ paddingHorizontal: 16, marginTop: 8 }}>
               <SectionTitle
                 right={
@@ -196,12 +289,35 @@ export default function ExploreScreen({ navigation, route }) {
           </ScrollView>
 
           <View style={{ paddingHorizontal: 16, marginTop: 20 }}>
-            <SectionTitle>Điểm đến nổi bật</SectionTitle>
-            {destinations.length === 0 ? (
-              <EmptyState icon="compass-outline" text="Chưa có điểm đến nào thuộc nhóm này." />
+            <SectionTitle
+              right={
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: Boolean(origin), disabled: locating, busy: locating }}
+                  onPress={toggleNearby}
+                  disabled={locating}
+                  style={[s.mapBtn, origin && s.nearbyActive]}
+                >
+                  <Ionicons name="locate-outline" size={18} color={origin ? colors.surface : colors.primary} />
+                  <Text style={[s.mapBtnText, origin && s.nearbyActiveText]}>
+                    {locating ? 'Đang định vị…' : 'Gần tôi'}
+                  </Text>
+                </TouchableOpacity>
+              }
+            >
+              {origin ? 'Gần bạn nhất' : 'Điểm đến nổi bật'}
+            </SectionTitle>
+            {nearbyMessage ? (
+              <Text accessibilityLiveRegion="polite" role="status" style={s.nearbyMessage}>{nearbyMessage}</Text>
+            ) : null}
+            {origin && nearbyItems == null ? null : displayedDestinations.length === 0 ? (
+              <EmptyState icon="compass-outline" text={origin
+                ? 'Chưa có điểm đến nào thuộc nhóm này ' + nearbyRange + '.'
+                : 'Chưa có điểm đến nào thuộc nhóm này.'}
+              />
             ) : (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-                {destinations.map((d) => (
+                {displayedDestinations.map((d) => (
                   <View key={d.destination} style={{ marginBottom: 12 }}>
                     <DestCard item={d} />
                   </View>
@@ -221,6 +337,9 @@ const s = StyleSheet.create({
   title: { fontSize: 30, fontFamily: fonts.serif, fontWeight: '700', color: colors.text },
   mapBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.sage, paddingHorizontal: 12, height: 40, borderRadius: radius.full },
   mapBtnText: { marginLeft: 6, color: colors.primary, fontWeight: '700', fontSize: 13 },
+  nearbyActive: { backgroundColor: colors.primary },
+  nearbyActiveText: { color: colors.surface },
+  nearbyMessage: { color: colors.textMuted, fontSize: 13, marginBottom: 12 },
   searchBox: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginVertical: 14, paddingHorizontal: 14, height: 52, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, ...shadow },
   searchInput: { flex: 1, marginLeft: 10, fontSize: 15, color: colors.text },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, overflow: 'hidden', ...shadow },

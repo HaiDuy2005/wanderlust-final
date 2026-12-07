@@ -6,6 +6,15 @@ export function hasMapCoordinate({ latitude, longitude }) {
     Number.isFinite(longitude) && Math.abs(longitude) <= 180;
 }
 
+export function distanceBetweenKm(from, to) {
+  const radians = Math.PI / 180;
+  const latitudeDelta = (to.latitude - from.latitude) * radians;
+  const longitudeDelta = (to.longitude - from.longitude) * radians;
+  const haversine = Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(from.latitude * radians) * Math.cos(to.latitude * radians) * Math.sin(longitudeDelta / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, haversine)));
+}
+
 export function getMapBounds(points) {
   if (points.length === 0) return [];
   const { latitude, longitude } = points[0];

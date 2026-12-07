@@ -1,5 +1,6 @@
 import { getDb } from './database';
 import { normalizeText } from '../utils/format';
+import { distanceBetweenKm, hasMapCoordinate } from '../utils/maps';
 
 const BASE_SELECT = `
   SELECT p.*, u.name AS author_name, u.avatar AS author_avatar, u.remote_id AS author_remote_id,
@@ -189,14 +190,56 @@ export async function getDestinations({ category = 'all', keyword = '' } = {}) {
   });
 }
 
+export const NEARBY_RADIUS_KM = 50;
+
+export async function getNearbyDestinations({ origin, category = 'all', keyword = '' }) {
+  if (!hasMapCoordinate(origin)) return [];
+
+  const db = await getDb();
+  const [destinations, points] = await Promise.all([
+    getDestinations({ keyword }),
+    db.getAllAsync(
+      `SELECT DISTINCT destination, latitude, longitude
+       FROM posts WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+       ${category === 'all' ? '' : 'AND category = ?'}`,
+      category === 'all' ? [] : [category]
+    ),
+  ]);
+
+  const distances = new Map();
+  for (const point of points) {
+    if (!hasMapCoordinate(point)) continue;
+    const distance = distanceBetweenKm(origin, point);
+    if (distance > NEARBY_RADIUS_KM) continue;
+    distances.set(point.destination, Math.min(distance, distances.get(point.destination) ?? Infinity));
+  }
+
+  const candidates = destinations
+    .filter(({ destination }) => distances.has(destination))
+    .map((destination) => ({ ...destination, distanceKm: distances.get(destination.destination) }))
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+
+  const selected = new Set();
+  return candidates.filter(({ destination }) => {
+    const name = normalizeText(destination);
+    if (selected.has(name)) return false;
+    selected.add(name);
+    return true;
+  }).slice(0, 4);
+}
+
 // Tìm bài viết liên quan theo tên điểm đến / tiêu đề (không phân biệt dấu)
-export async function searchPosts({ userId, keyword }) {
+export async function searchPosts({ userId, keyword, origin, category = 'all' }) {
   const db = await getDb();
   const rows = await db.getAllAsync(`${BASE_SELECT} ORDER BY p.created_at DESC`, [userId]);
   const kw = normalizeText(keyword);
-  const filtered = rows.filter(
-    (r) => normalizeText(r.destination).includes(kw) || normalizeText(r.title).includes(kw) || normalizeText(r.address || '').includes(kw)
-  );
+  const filtered = rows.filter((row) => {
+    if (origin) {
+      if (category !== 'all' && row.category !== category) return false;
+      if (!hasMapCoordinate(row) || distanceBetweenKm(origin, row) > NEARBY_RADIUS_KM) return false;
+    }
+    return [row.destination, row.title, row.address || ''].some((value) => normalizeText(value).includes(kw));
+  });
   return attachImages(db, filtered);
 }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, ScrollView, Image, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, Linking, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -11,12 +11,19 @@ import { savePostEdit } from '../sync/sync';
 import { NetworkError } from '../sync/supabase';
 import { imageSource } from '../assets';
 import { Button, Field, StarRating, Chip, Loading, EmptyState } from '../components/UI';
+import AddressPicker from '../components/AddressPicker';
 import MapPreview from '../components/MapPreview';
+import { hasMapCoordinate } from '../utils/maps';
 import { pickImages, takePhoto, compressImage, persistImage, getCurrentPlace, MAX_IMAGES } from '../utils/media';
 import { formatBytes, formatCoord, formatDate, toISODate } from '../utils/format';
 import { notify } from '../utils/notify';
 
-const EMPTY_GPS = { status: 'idle', latitude: null, longitude: null, address: '' };
+const EMPTY_GPS = { latitude: null, longitude: null, address: null };
+const GPS_MESSAGES = {
+  denied: 'Chưa được cấp quyền vị trí. Bạn có thể nhập địa chỉ để ghim vị trí.',
+  disabled: 'Dịch vụ vị trí đang tắt. Hãy bật GPS hoặc nhập địa chỉ.',
+  error: 'Không lấy được vị trí hiện tại. Hãy thử lại hoặc nhập địa chỉ.',
+};
 
 export default function CreatePostScreen({ navigation }) {
   return <PostForm navigation={navigation} />;
@@ -66,30 +73,56 @@ function PostForm({ navigation, post }) {
   const [photos, setPhotos] = useState(() => post?.images.map((uri, index) => ({ id: `saved-${index}`, uri, saved: true })) ?? []);
   const [photoDenied, setPhotoDenied] = useState(false);
   const [gps, setGps] = useState(() => post ? {
-    status: 'ok', latitude: post.latitude, longitude: post.longitude, address: post.address,
+    latitude: post.latitude, longitude: post.longitude, address: post.address,
   } : EMPTY_GPS);
   const [errors, setErrors] = useState({});
   const [publishing, setPublishing] = useState(false);
   const savingEdit = useRef(false);
 
-  // ---------- GPS (expo-location) ----------
-  const detectLocation = useCallback(async () => {
-    setGps((g) => ({ ...g, status: 'detecting' }));
-    const res = await getCurrentPlace();
-    if (res.status === 'ok') {
-      setGps({ status: 'ok', latitude: res.latitude, longitude: res.longitude, address: res.address, accuracy: res.accuracy });
-    } else if (editing) {
-      setGps((g) => ({ ...g, status: g.latitude == null ? res.status : 'ok' }));
-      notify('Không lấy được vị trí mới.');
-    } else {
-      setGps({ ...EMPTY_GPS, status: res.status });
-    }
-  }, [editing]);
+  const [gpsStatus, setGpsStatus] = useState('idle');
+  const [manualEntry, setManualEntry] = useState(false);
+  const gpsRequest = useRef(null);
+  const waitingForLocation = manualEntry || gpsStatus === 'detecting';
 
-  // Tự động lấy toạ độ khi mở màn hình tạo bài
-  useEffect(() => {
-    if (!editing) detectLocation();
-  }, [detectLocation, editing]);
+  useEffect(() => () => { gpsRequest.current = null; }, []);
+
+  const detectLocation = async () => {
+    if (gpsRequest.current) return;
+    setManualEntry(false);
+    setGpsStatus('detecting');
+
+    const request = {};
+    gpsRequest.current = request;
+    let timer;
+    try {
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ status: 'error' }), 20000);
+      });
+      const result = await Promise.race([getCurrentPlace(), timeout]);
+      if (gpsRequest.current !== request) return;
+      if (result.status === 'ok' && hasMapCoordinate(result)) {
+        const { latitude, longitude, address } = result;
+        setGps({ latitude, longitude, address });
+        setGpsStatus('idle');
+      } else {
+        setGpsStatus(result.status === 'ok' ? 'error' : result.status);
+      }
+    } finally {
+      clearTimeout(timer);
+      if (gpsRequest.current === request) gpsRequest.current = null;
+    }
+  };
+
+  const openAddressPicker = () => {
+    gpsRequest.current = null;
+    setGpsStatus('idle');
+    setManualEntry(true);
+  };
+
+  const confirmAddress = ({ latitude, longitude, address, approximate }) => {
+    setGps({ latitude, longitude, address, approximate });
+    setManualEntry(false);
+  };
 
   // ---------- Ảnh (expo-image-picker + expo-image-manipulator) ----------
   const addAssets = async (assets) => {
@@ -157,10 +190,12 @@ function PostForm({ navigation, post }) {
     setDate(new Date());
     setPhotos([]);
     setErrors({});
-    detectLocation();
+    setGps(EMPTY_GPS);
+    setGpsStatus('idle');
   };
 
   const publish = async () => {
+    if (waitingForLocation || publishing) return;
     if (busy) return notify('Ảnh đang được xử lý, vui lòng đợi một chút.');
     if (!validate()) return;
     setPublishing(true);
@@ -196,7 +231,7 @@ function PostForm({ navigation, post }) {
   };
 
   const saveEdits = async () => {
-    if (savingEdit.current || gps.status === 'detecting') return;
+    if (savingEdit.current || waitingForLocation) return;
     if (busy) return notify('Ảnh đang được xử lý, vui lòng đợi một chút.');
     if (!validate()) return;
 
@@ -242,7 +277,6 @@ function PostForm({ navigation, post }) {
   };
 
   const submit = editing ? saveEdits : publish;
-  const waitingForLocation = editing && gps.status === 'detecting';
 
   return (
     <SafeAreaView style={s.safe} edges={['top']}>
@@ -360,9 +394,17 @@ function PostForm({ navigation, post }) {
 
           {/* ---- Vị trí GPS ---- */}
           <Text style={[s.kicker, { marginTop: 24 }]}>VỊ TRÍ GPS</Text>
-          <GpsPanel gps={gps} onRefresh={detectLocation} />
-          {editing && gps.latitude != null && gps.status !== 'detecting' && (
-            <Button title="Bỏ vị trí" variant="outline" onPress={() => setGps({ ...EMPTY_GPS, status: 'ok', address: null })} style={{ marginTop: 8 }} />
+          <GpsPanel gps={gps} status={gpsStatus} onRefresh={detectLocation} />
+          {manualEntry ? (
+            <AddressPicker initialAddress={gps.address} onConfirm={confirmAddress} onCancel={() => setManualEntry(false)} />
+          ) : (
+            <Button title="Nhập tên hoặc địa chỉ" icon="search-outline" variant="outline" onPress={openAddressPicker} style={{ marginTop: 8 }} />
+          )}
+          {editing && hasMapCoordinate(gps) && !waitingForLocation && (
+            <Button title="Bỏ vị trí" variant="outline" onPress={() => {
+              setGps(EMPTY_GPS);
+              setGpsStatus('idle');
+            }} style={{ marginTop: 8 }} />
           )}
 
           <Button title={editing ? 'Lưu chỉnh sửa' : 'Đăng bài viết'} onPress={submit} loading={publishing} disabled={busy || waitingForLocation} style={{ marginTop: 28 }} />
@@ -373,38 +415,9 @@ function PostForm({ navigation, post }) {
   );
 }
 
-function GpsPanel({ gps, onRefresh }) {
-  if (gps.status === 'detecting' || gps.status === 'idle') {
-    return (
-      <View style={s.gpsBox}>
-        <ActivityIndicator color={colors.primary} />
-        <Text style={[s.hint, { marginTop: 8 }]}>Đang xác định vị trí hiện tại...</Text>
-      </View>
-    );
-  }
-  if (gps.status === 'denied') {
-    return (
-      <View style={[s.gpsBox, { borderColor: colors.error }]}>
-        <Ionicons name="location-outline" size={28} color={colors.error} />
-        <Text style={s.gpsTitle}>Chưa được cấp quyền vị trí</Text>
-        <Text style={s.hint}>Wanderlust cần vị trí để gắn toạ độ GPS vào bài viết. Bạn vẫn có thể đăng bài không có vị trí.</Text>
-        <View style={{ flexDirection: 'row', marginTop: 12 }}>
-          <Button title="Mở cài đặt" variant="outline" onPress={() => Linking.openSettings()} style={{ marginRight: 8 }} />
-          <Button title="Thử lại" onPress={onRefresh} />
-        </View>
-      </View>
-    );
-  }
-  if (gps.status === 'disabled' || gps.status === 'error') {
-    return (
-      <View style={[s.gpsBox, { borderColor: colors.accent }]}>
-        <Ionicons name="warning-outline" size={28} color={colors.accent} />
-        <Text style={s.gpsTitle}>{gps.status === 'disabled' ? 'Dịch vụ vị trí đang tắt' : 'Không xác định được vị trí'}</Text>
-        <Text style={s.hint}>Hãy bật GPS / dịch vụ vị trí trên thiết bị rồi thử lại.</Text>
-        <Button title="Lấy vị trí hiện tại" icon="locate" onPress={onRefresh} style={{ marginTop: 12 }} />
-      </View>
-    );
-  }
+function GpsPanel({ gps, status, onRefresh }) {
+  const hasLocation = hasMapCoordinate(gps);
+  const detecting = status === 'detecting';
   return (
     <View>
       <View style={s.coordRow}>
@@ -420,11 +433,22 @@ function GpsPanel({ gps, onRefresh }) {
       {gps.address ? (
         <View style={s.addrRow}>
           <Ionicons name="location" size={16} color={colors.primary} />
-          <Text style={s.addrText}>{gps.address}</Text>
+          <Text style={s.addrText}>{gps.approximate ? 'Vị trí gần đúng: ' : ''}{gps.address}</Text>
         </View>
       ) : null}
-      <MapPreview latitude={gps.latitude} longitude={gps.longitude} height={150} />
-      <Button title="Lấy vị trí hiện tại" icon="locate" variant="soft" onPress={onRefresh} style={{ marginTop: 12 }} />
+      <MapPreview key={gps.latitude + ',' + gps.longitude} latitude={gps.latitude} longitude={gps.longitude} title={gps.address} height={150} />
+      <Button title="Lấy vị trí hiện tại" accessibilityLabel="Lấy vị trí hiện tại" icon="locate" variant="soft" onPress={onRefresh} loading={detecting} style={{ marginTop: 12 }} />
+      {(detecting || GPS_MESSAGES[status]) && (
+        <Text role="status" accessibilityLiveRegion="polite" style={[s.hint, { marginTop: 8 }]}>
+          {detecting ? 'Đang xác định vị trí hiện tại…' : GPS_MESSAGES[status]}
+        </Text>
+      )}
+      {status === 'denied' && Platform.OS !== 'web' && (
+        <Button title="Mở cài đặt" variant="outline" onPress={() => Linking.openSettings()} style={{ marginTop: 8 }} />
+      )}
+      {!hasLocation && status === 'idle' && (
+        <Text style={[s.hint, { marginTop: 8 }]}>Chọn cách xác định vị trí để ghim địa điểm vào bài viết.</Text>
+      )}
     </View>
   );
 }
@@ -457,8 +481,7 @@ const s = StyleSheet.create({
   sizeText: { flex: 1, marginLeft: 8, fontSize: 12, color: colors.primary, fontWeight: '600' },
   dateBtn: { flexDirection: 'row', alignItems: 'center', minHeight: 48, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 14 },
   dateText: { marginLeft: 10, fontSize: 15, color: colors.text },
-  gpsBox: { alignItems: 'center', padding: 20, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  gpsTitle: { fontSize: 15, fontWeight: '700', color: colors.text, marginTop: 8, marginBottom: 4 },
+
   coordRow: { flexDirection: 'row', marginBottom: 10 },
   coordCell: { flex: 1, backgroundColor: colors.surface, borderRadius: radius.md, padding: 12, marginRight: 8, borderWidth: 1, borderColor: colors.border },
   coordLabel: { fontSize: 11, color: colors.textMuted, marginBottom: 2 },
